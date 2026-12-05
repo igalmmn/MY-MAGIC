@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}סוכן ניתוח תהליכי עבודה{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="{% block body_class %}{% endblock %}">
+  {% if demo %}<div class="demo-banner">מצב הדגמה: הראיון והדוח מבוססים על תסריט קבוע, בלי קריאות ל-Claude.</div>{% endif %}
+  {% block content %}{% endblock %}
+  {% block scripts %}{% endblock %}
+</body>
+</html>

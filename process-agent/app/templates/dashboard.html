@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block content %}
+<main class="page">
+  <header class="page-head">
+    <h1>סוכן ניתוח תהליכי עבודה</h1>
+    <p class="muted">יוצרים ראיון, שולחים לעובד/ת את הקישור, ואחרי הראיון מפיקים אפיון תפקיד ודוח.</p>
+  </header>
+
+  <section class="card">
+    <h2>ראיון חדש</h2>
+    <form method="post" action="/interviews" class="form-grid">
+      <label>שם העובד/ת<input name="employee_name" placeholder="לא חובה"></label>
+      <label>תפקיד<input name="role_title" required placeholder="למשל: מתאם/ת הזמנות"></label>
+      <label>מחלקה<input name="department" placeholder="למשל: רכש ולוגיסטיקה"></label>
+      <label class="wide">רקע לסוכן (לא חובה)
+        <textarea name="notes" rows="2" placeholder="מערכות ידועות, תחומי אחריות, מה חשוב לבדוק"></textarea>
+      </label>
+      <button type="submit" class="primary">צור ראיון</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>ראיונות</h2>
+    {% if interviews %}
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>עובד/ת</th><th>תפקיד</th><th>מחלקה</th><th>סטטוס</th><th>קישור לעובד/ת</th><th>פעולות</th></tr></thead>
+      <tbody>
+      {% for iv in interviews %}
+        <tr>
+          <td>{{ iv.employee_name or "—" }}</td>
+          <td>{{ iv.role_title }}</td>
+          <td>{{ iv.department or "—" }}</td>
+          <td><span class="status status-{{ iv.status }}">{{ STATUS[iv.status] }}</span></td>
+          <td>
+            {% set link = request.base_url ~ "i/" ~ iv.token %}
+            <button type="button" class="link-btn" data-copy="{{ link }}">העתק קישור</button>
+            <a href="/i/{{ iv.token }}" target="_blank">פתח</a>
+          </td>
+          <td class="actions">
+            {% if iv.status in ("active", "completed", "analyzed") %}
+            <form method="post" action="/interviews/{{ iv.id }}/analyze" class="analyze-form">
+              <button type="submit">{{ "נתח מחדש" if iv.status == "analyzed" else "נתח והפק דוח" }}</button>
+            </form>
+            {% endif %}
+            {% if iv.status == "analyzed" %}<a href="/interviews/{{ iv.id }}/report">דוח</a>{% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}
+      <p class="muted">עדיין אין ראיונות.</p>
+    {% endif %}
+  </section>
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.querySelectorAll("[data-copy]").forEach(btn => btn.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(btn.dataset.copy);
+    btn.textContent = "הועתק ✓";
+    setTimeout(() => (btn.textContent = "העתק קישור"), 1500);
+  }));
+  document.querySelectorAll(".analyze-form").forEach(f => f.addEventListener("submit", () => {
+    const b = f.querySelector("button");
+    b.disabled = true;
+    b.textContent = "מנתח… (עד דקה או שתיים)";
+  }));
+</script>
+{% endblock %}

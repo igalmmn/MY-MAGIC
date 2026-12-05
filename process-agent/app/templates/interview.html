@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}ראיון: {{ iv.role_title }}{% endblock %}
+{% block body_class %}chat-body{% endblock %}
+{% block content %}
+<div class="chat-app" data-token="{{ iv.token }}" data-status="{{ iv.status }}">
+  <header class="chat-head">
+    <div>
+      <strong>ראיון על תהליכי העבודה</strong>
+      <span class="muted">{{ iv.role_title }}{% if iv.department %} · {{ iv.department }}{% endif %}</span>
+    </div>
+    <button type="button" id="finish" class="link-btn" hidden>סיום ראיון</button>
+  </header>
+
+  <section id="consent" class="consent" hidden>
+    <h2>שלום{% if iv.employee_name %} {{ iv.employee_name }}{% endif %},</h2>
+    <p>נשמח לשמוע איך העבודה שלך נעשית בפועל. סוכן AI ישאל אותך שאלות על המשימות, הזמנים, המערכות ומה שמקשה עליך, כ-30 דקות.</p>
+    <ul>
+      <li>זו <strong>לא</strong> הערכת ביצועים. המטרה היא למצוא עבודה שאפשר לפשט או להוריד ממך.</li>
+      <li>התשובות משמשות לבניית אפיון התפקיד, ותוכל/י לראות אותו ולתקן אותו.</li>
+      <li>השיחה מעובדת על ידי Claude של Anthropic. אין צורך לשתף סיסמאות, פרטים אישיים או מידע על לקוחות.</li>
+      <li>אפשר להפסיק בכל רגע.</li>
+    </ul>
+    <label class="check"><input type="checkbox" id="agree"> קראתי ואני מסכים/ה להשתתף</label>
+    <button type="button" id="start" class="primary" disabled>התחל ראיון</button>
+  </section>
+
+  <main id="log" class="chat-log" aria-live="polite"></main>
+
+  <div id="done" class="done" hidden>הראיון הסתיים. תודה רבה!</div>
+  <div id="error" class="error" hidden></div>
+
+  <form id="composer" class="composer" hidden>
+    <textarea id="input" rows="1" placeholder="כתוב/כתבי תשובה…" maxlength="4000"></textarea>
+    <button type="submit" class="primary" id="send">שלח</button>
+  </form>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/chat.js"></script>{% endblock %}

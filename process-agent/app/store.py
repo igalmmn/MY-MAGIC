@@ -1,0 +1,167 @@
+"""SQLite storage: interviews, their messages, and the role profiles built from them. Data stays on your server."""
+
+import json
+import secrets
+import sqlite3
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .schema import RoleProfile
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS interviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token TEXT UNIQUE NOT NULL,
+    employee_name TEXT NOT NULL,
+    role_title TEXT NOT NULL,
+    department TEXT NOT NULL,
+    notes TEXT NOT NULL,
+    status TEXT NOT NULL,            -- new | active | completed | analyzed
+    created_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    interview_id INTEGER NOT NULL REFERENCES interviews(id),
+    role TEXT NOT NULL,              -- user | assistant
+    display_text TEXT NOT NULL,      -- what people see in the chat and the transcript
+    api_content TEXT,                -- JSON sent to Claude on later turns; NULL = not sent
+    visible INTEGER NOT NULL,        -- 0 for the hidden kickoff message
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS profiles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    interview_id INTEGER NOT NULL REFERENCES interviews(id),
+    profile_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@dataclass
+class Interview:
+    id: int
+    token: str
+    employee_name: str
+    role_title: str
+    department: str
+    notes: str
+    status: str
+    created_at: str
+    completed_at: str | None
+
+
+@dataclass
+class Message:
+    role: str
+    display_text: str
+    api_content: Any
+    visible: bool
+
+
+class Store:
+    def __init__(self, path: str):
+        if path != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(path, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
+        with self._lock:
+            self._db.executescript(SCHEMA)
+
+    def _one(self, sql: str, args: tuple) -> sqlite3.Row | None:
+        with self._lock:
+            return self._db.execute(sql, args).fetchone()
+
+    def _write(self, sql: str, args: tuple) -> int:
+        with self._lock:
+            cur = self._db.execute(sql, args)
+            self._db.commit()
+            return cur.lastrowid
+
+    # interviews
+    def create_interview(self, employee_name: str, role_title: str, department: str, notes: str) -> Interview:
+        token = secrets.token_urlsafe(16)
+        new_id = self._write(
+            "INSERT INTO interviews (token, employee_name, role_title, department, notes, status, created_at)"
+            " VALUES (?, ?, ?, ?, ?, 'new', ?)",
+            (token, employee_name.strip(), role_title.strip(), department.strip(), notes.strip(), _now()),
+        )
+        return self.get_interview(new_id)
+
+    def get_interview(self, interview_id: int) -> Interview | None:
+        row = self._one("SELECT * FROM interviews WHERE id = ?", (interview_id,))
+        return Interview(**dict(row)) if row else None
+
+    def get_by_token(self, token: str) -> Interview | None:
+        row = self._one("SELECT * FROM interviews WHERE token = ?", (token,))
+        return Interview(**dict(row)) if row else None
+
+    def list_interviews(self) -> list[Interview]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM interviews ORDER BY id DESC").fetchall()
+        return [Interview(**dict(r)) for r in rows]
+
+    def set_status(self, interview_id: int, status: str) -> None:
+        if status == "completed":
+            self._write(
+                "UPDATE interviews SET status = ?, completed_at = ? WHERE id = ?", (status, _now(), interview_id)
+            )
+        else:
+            self._write("UPDATE interviews SET status = ? WHERE id = ?", (status, interview_id))
+
+    # messages
+    def add_message(
+        self, interview_id: int, role: str, display_text: str, api_content: Any, visible: bool = True
+    ) -> None:
+        payload = None if api_content is None else json.dumps(api_content, ensure_ascii=False)
+        self._write(
+            "INSERT INTO messages (interview_id, role, display_text, api_content, visible, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (interview_id, role, display_text, payload, int(visible), _now()),
+        )
+
+    def messages(self, interview_id: int) -> list[Message]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT role, display_text, api_content, visible FROM messages WHERE interview_id = ? ORDER BY id",
+                (interview_id,),
+            ).fetchall()
+        return [
+            Message(
+                role=r["role"],
+                display_text=r["display_text"],
+                api_content=None if r["api_content"] is None else json.loads(r["api_content"]),
+                visible=bool(r["visible"]),
+            )
+            for r in rows
+        ]
+
+    def api_history(self, interview_id: int) -> list[dict[str, Any]]:
+        return [{"role": m.role, "content": m.api_content} for m in self.messages(interview_id) if m.api_content is not None]
+
+    def transcript(self, interview_id: int) -> str:
+        speaker = {"assistant": "מראיין", "user": "עובד/ת"}
+        return "\n\n".join(
+            f"{speaker[m.role]}: {m.display_text}" for m in self.messages(interview_id) if m.visible
+        )
+
+    # profiles
+    def save_profile(self, interview_id: int, profile: RoleProfile) -> None:
+        self._write(
+            "INSERT INTO profiles (interview_id, profile_json, created_at) VALUES (?, ?, ?)",
+            (interview_id, profile.model_dump_json(), _now()),
+        )
+
+    def latest_profile(self, interview_id: int) -> RoleProfile | None:
+        row = self._one(
+            "SELECT profile_json FROM profiles WHERE interview_id = ? ORDER BY id DESC LIMIT 1", (interview_id,)
+        )
+        return RoleProfile.model_validate_json(row["profile_json"]) if row else None
