@@ -90,7 +90,7 @@
       <summary><h2 class="inline">תמליל הראיון</h2></summary>
       <div class="transcript">
         {% for m in transcript %}
-          <p class="t-{{ m.role }}"><strong>{{ "מראיין" if m.role == "assistant" else "עובד/ת" }}:</strong> {{ m.text }}</p>
+          <p class="t-{{ m.role }}"><strong>{{ "מראיין" if m.role == "assistant" else "עובד/ת" }}:</strong> {% if m.via == "voice" %}<span title="תומלל מדיבור">🎤</span> {% endif %}{{ m.text }}</p>
         {% endfor %}
       </div>
     </details>

@@ -345,3 +345,73 @@ def test_consolidate_sends_labels_not_names():
     assert calls[0]["output_format"] is Consolidation
     request = calls[0]["messages"][0]["content"]
     assert 'employee="עובד/ת 1" status="אומת"' in request
+
+
+# ---- voice interview ----------------------------------------------------------------------------
+
+from app import speech
+from app.store import Store
+
+
+def test_voice_answer_is_marked_for_claude_but_not_for_people(client, tmp_path):
+    token = make_interview(client)
+    client.post(f"/api/i/{token}/start")
+    client.post(f"/api/i/{token}/message", json={"text": "אני עובדת בסאפ", "via": "voice"})
+    client.post(f"/api/i/{token}/message", json={"text": "בכתב"})
+    shown = client.get(f"/api/i/{token}/messages").json()["messages"]
+    assert [m["via"] for m in shown if m["role"] == "user"] == ["voice", "text"]
+    assert shown[1]["text"] == "אני עובדת בסאפ"  # no marker in the chat
+
+    db = Store(str(tmp_path / "test.db"))  # the client fixture's database
+    history = [m["content"] for m in db.api_history(1) if m["role"] == "user"]
+    assert history[1] == "[תומלל מדיבור] אני עובדת בסאפ" and history[2] == "בכתב"
+    assert "עובד/ת (בקול, תומלל): אני עובדת בסאפ" in db.transcript(1)
+    assert client.post(f"/api/i/{token}/message", json={"text": "x", "via": "fax"}).status_code == 422
+
+
+class FakeTranscriber:
+    def __init__(self, text="שלום", error=None):
+        self.text, self.error, self.calls = text, error, []
+
+    def transcribe(self, audio, suffix):
+        self.calls.append((audio, suffix))
+        if self.error:
+            raise speech.SpeechError(self.error)
+        return self.text
+
+
+def whisper_client(tmp_path, transcriber):
+    settings = Settings(demo=True, db_path=str(tmp_path / "w.db"), stt="whisper")
+    return TestClient(create_app(settings, DemoLLM(), transcriber))
+
+
+def test_server_transcription(tmp_path, monkeypatch):
+    fake = FakeTranscriber("כ-20 הזמנות ביום")
+    c = whisper_client(tmp_path, fake)
+    token = make_interview(c)
+    audio = {"audio": ("answer.webm", b"x" * 2000, "audio/webm")}
+    assert c.post(f"/api/i/{token}/transcribe", files=audio).status_code == 409  # not started
+    c.post(f"/api/i/{token}/start")
+    assert c.get(f"/i/{token}").text.count('data-stt="whisper"') == 1
+    r = c.post(f"/api/i/{token}/transcribe", files=audio)
+    assert r.json() == {"text": "כ-20 הזמנות ביום"} and fake.calls == [(b"x" * 2000, ".webm")]
+    assert c.post(f"/api/i/{token}/transcribe", files={"audio": ("a.webm", b"", "audio/webm")}).status_code == 400
+    monkeypatch.setattr(speech, "MAX_AUDIO_BYTES", 100)
+    assert c.post(f"/api/i/{token}/transcribe", files=audio).status_code == 413
+    fake.error = "אין מודל"
+    monkeypatch.setattr(speech, "MAX_AUDIO_BYTES", 10_000)
+    r = c.post(f"/api/i/{token}/transcribe", files=audio)
+    assert r.status_code == 503 and r.json()["detail"] == "אין מודל"
+
+
+def test_transcription_off_by_default_and_stt_off_hides_voice(client, tmp_path):
+    token = make_interview(client)
+    client.post(f"/api/i/{token}/start")
+    files = {"audio": ("a.webm", b"x" * 2000, "audio/webm")}
+    assert client.post(f"/api/i/{token}/transcribe", files=files).status_code == 404  # browser mode
+    assert 'data-stt="browser"' in client.get(f"/i/{token}").text
+
+    off = TestClient(create_app(Settings(demo=True, db_path=str(tmp_path / "o.db"), stt="off"), DemoLLM()))
+    token = make_interview(off)
+    page = off.get(f"/i/{token}").text
+    assert 'data-stt="off"' in page and "בדיבור" not in page.split('id="consent"')[1].split("</section>")[0]

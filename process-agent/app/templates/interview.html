@@ -2,13 +2,16 @@
 {% block title %}ראיון: {{ iv.role_title }}{% endblock %}
 {% block body_class %}chat-body{% endblock %}
 {% block content %}
-<div class="chat-app" data-token="{{ iv.token }}" data-status="{{ iv.status }}">
+<div class="chat-app" data-token="{{ iv.token }}" data-status="{{ iv.status }}" data-stt="{{ stt }}">
   <header class="chat-head">
     <div>
       <strong>ראיון על תהליכי העבודה</strong>
       <span class="muted">{{ iv.role_title }}{% if iv.department %} · {{ iv.department }}{% endif %}</span>
     </div>
-    <button type="button" id="finish" class="link-btn" hidden>סיום ראיון</button>
+    <div class="head-actions">
+      <button type="button" id="speak-toggle" class="link-btn" aria-pressed="false" hidden title="הקראת השאלות בקול">🔈 הקראה</button>
+      <button type="button" id="finish" class="link-btn" hidden>סיום ראיון</button>
+    </div>
   </header>
 
   <section id="consent" class="consent" hidden>
@@ -18,6 +21,10 @@
       <li>זו <strong>לא</strong> הערכת ביצועים. המטרה היא למצוא עבודה שאפשר לפשט או להוריד ממך.</li>
       <li>התשובות משמשות לבניית אפיון התפקיד, ותוכל/י לראות אותו ולתקן אותו.</li>
       <li>השיחה מעובדת על ידי Claude של Anthropic. אין צורך לשתף סיסמאות, פרטים אישיים או מידע על לקוחות.</li>
+      {% if stt != "off" %}
+      <li>אפשר לענות בכתב או בדיבור (כפתור המיקרופון). הדיבור מתומלל לטקסט, ורק הטקסט נשמר – לא ההקלטה.
+        {% if stt == "browser" %}התמלול נעשה בשירות הדיבור של הדפדפן (למשל Google או Apple).{% else %}התמלול נעשה בשרת של החברה.{% endif %}</li>
+      {% endif %}
       <li>אפשר להפסיק בכל רגע.</li>
     </ul>
     <label class="check"><input type="checkbox" id="agree"> קראתי ואני מסכים/ה להשתתף</label>
@@ -29,10 +36,15 @@
   <div id="done" class="done" hidden>הראיון הסתיים. תודה רבה!</div>
   <div id="error" class="error" hidden></div>
 
+  <div id="voice-bar" class="voice-bar" hidden>
+    <span id="voice-status" class="voice-status" aria-live="polite"></span>
+    <label class="check"><input type="checkbox" id="handsfree"> שיחה רציפה: לשלוח אוטומטית ולהמשיך להקשיב</label>
+  </div>
   <form id="composer" class="composer" hidden>
-    <textarea id="input" rows="1" placeholder="כתוב/כתבי תשובה…" maxlength="4000"></textarea>
+    <button type="button" id="mic" class="mic" hidden aria-pressed="false" title="ענה/עני בדיבור" aria-label="ענה/עני בדיבור">🎤</button>
+    <textarea id="input" rows="1" placeholder="כתוב/כתבי תשובה, או לחץ/י על המיקרופון…" maxlength="4000"></textarea>
     <button type="submit" class="primary" id="send">שלח</button>
   </form>
 </div>
 {% endblock %}
-{% block scripts %}<script src="/static/chat.js"></script>{% endblock %}
+{% block scripts %}<script src="/static/voice.js"></script><script src="/static/chat.js"></script>{% endblock %}

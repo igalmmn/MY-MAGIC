@@ -3,14 +3,16 @@
 import secrets
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request, status
+from typing import Literal
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from . import consolidate, editing, prompts, report
+from . import consolidate, editing, prompts, report, speech
 from .config import Settings
 from .llm import LLM, LLMError, make_llm
 from .store import Interview, Role, Store
@@ -24,11 +26,16 @@ MAX_MESSAGE_CHARS = 4000
 
 class ChatIn(BaseModel):
     text: str
+    via: Literal["text", "voice"] = "text"  # voice = transcribed from speech
 
 
-def create_app(settings: Settings | None = None, llm: LLM | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, llm: LLM | None = None, transcriber: speech.Transcriber | None = None
+) -> FastAPI:
     settings = settings or Settings.from_env()
     llm = llm or make_llm(settings)
+    if settings.stt == "whisper" and transcriber is None:
+        transcriber = speech.WhisperTranscriber(settings.whisper_model)
     store = Store(settings.db_path)
 
     app = FastAPI(title="סוכן ניתוח תהליכי עבודה")
@@ -73,7 +80,7 @@ def create_app(settings: Settings | None = None, llm: LLM | None = None) -> Fast
         return prompts.interview_context(iv.employee_name, iv.role_title, iv.department, iv.notes)
 
     def visible_messages(iv: Interview) -> list[dict]:
-        return [{"role": m.role, "text": m.display_text} for m in store.messages(iv.id) if m.visible]
+        return [{"role": m.role, "text": m.display_text, "via": m.via} for m in store.messages(iv.id) if m.visible]
 
     def run_turn(iv: Interview) -> dict:
         try:
@@ -388,7 +395,8 @@ def create_app(settings: Settings | None = None, llm: LLM | None = None) -> Fast
         iv = by_token_or_404(token)
         if iv.status in REVIEW_STATUSES:
             return RedirectResponse(f"/i/{token}/review", status_code=303)
-        return templates.TemplateResponse(request, "interview.html", {"iv": iv})
+        stt = settings.stt if settings.stt in ("browser", "whisper") else "off"
+        return templates.TemplateResponse(request, "interview.html", {"iv": iv, "stt": stt})
 
     @app.get("/api/i/{token}/messages")
     def get_messages(token: str):
@@ -414,8 +422,27 @@ def create_app(settings: Settings | None = None, llm: LLM | None = None) -> Fast
         if not text:
             raise HTTPException(400, "הודעה ריקה")
         text = text[:MAX_MESSAGE_CHARS]
-        store.add_message(iv.id, "user", text, text)
+        store.add_message(iv.id, "user", text, prompts.user_content(text, body.via), via=body.via)
         return run_turn(iv)
+
+    @app.post("/api/i/{token}/transcribe")
+    def transcribe(token: str, audio: UploadFile = File(...)):
+        iv = by_token_or_404(token)
+        if transcriber is None:
+            raise HTTPException(404, "תמלול בשרת אינו מופעל")
+        if iv.status != "active":
+            raise HTTPException(409, "הראיון אינו פעיל")
+        data = audio.file.read(speech.MAX_AUDIO_BYTES + 1)
+        if len(data) > speech.MAX_AUDIO_BYTES:
+            raise HTTPException(413, "ההקלטה ארוכה מדי. נסו לחלק לכמה תשובות.")
+        if not data:
+            raise HTTPException(400, "ההקלטה ריקה")
+        suffix = Path(audio.filename or "").suffix[:8] or ".webm"
+        try:
+            text = transcriber.transcribe(data, suffix)
+        except speech.SpeechError as e:
+            raise HTTPException(503, str(e)) from e
+        return {"text": text}
 
     @app.post("/api/i/{token}/finish")
     def finish(token: str):

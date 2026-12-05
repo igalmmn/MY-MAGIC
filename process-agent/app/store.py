@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS role_profiles (
 MIGRATIONS = [
     ("profiles", "author", "TEXT NOT NULL DEFAULT 'ai'"),  # ai | employee | manager
     ("profiles", "note", "TEXT NOT NULL DEFAULT ''"),
+    ("messages", "via", "TEXT NOT NULL DEFAULT 'text'"),  # text | voice (transcribed from speech)
 ]
 
 
@@ -104,6 +105,7 @@ class Message:
     display_text: str
     api_content: Any
     visible: bool
+    via: str = "text"
 
 
 class Store:
@@ -164,19 +166,25 @@ class Store:
 
     # messages
     def add_message(
-        self, interview_id: int, role: str, display_text: str, api_content: Any, visible: bool = True
+        self,
+        interview_id: int,
+        role: str,
+        display_text: str,
+        api_content: Any,
+        visible: bool = True,
+        via: str = "text",
     ) -> None:
         payload = None if api_content is None else json.dumps(api_content, ensure_ascii=False)
         self._write(
-            "INSERT INTO messages (interview_id, role, display_text, api_content, visible, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (interview_id, role, display_text, payload, int(visible), _now()),
+            "INSERT INTO messages (interview_id, role, display_text, api_content, visible, created_at, via)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (interview_id, role, display_text, payload, int(visible), _now(), via),
         )
 
     def messages(self, interview_id: int) -> list[Message]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT role, display_text, api_content, visible FROM messages WHERE interview_id = ? ORDER BY id",
+                "SELECT role, display_text, api_content, visible, via FROM messages WHERE interview_id = ? ORDER BY id",
                 (interview_id,),
             ).fetchall()
         return [
@@ -185,6 +193,7 @@ class Store:
                 display_text=r["display_text"],
                 api_content=None if r["api_content"] is None else json.loads(r["api_content"]),
                 visible=bool(r["visible"]),
+                via=r["via"],
             )
             for r in rows
         ]
@@ -193,10 +202,12 @@ class Store:
         return [{"role": m.role, "content": m.api_content} for m in self.messages(interview_id) if m.api_content is not None]
 
     def transcript(self, interview_id: int) -> str:
-        speaker = {"assistant": "מראיין", "user": "עובד/ת"}
-        return "\n\n".join(
-            f"{speaker[m.role]}: {m.display_text}" for m in self.messages(interview_id) if m.visible
-        )
+        def speaker(m: Message) -> str:
+            if m.role == "assistant":
+                return "מראיין"
+            return "עובד/ת (בקול, תומלל)" if m.via == "voice" else "עובד/ת"
+
+        return "\n\n".join(f"{speaker(m)}: {m.display_text}" for m in self.messages(interview_id) if m.visible)
 
     # profiles (every save is a new version; the latest is the current one)
     def save_profile(self, interview_id: int, profile: RoleProfile, author: str = "ai", note: str = "") -> int:
