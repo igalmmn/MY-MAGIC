@@ -125,3 +125,41 @@ h2.inline { display: inline; }
   details { display: block; }
   details > summary { list-style: none; }
 }
+
+/* validation */
+.status-in_review { background: #efedff; }
+.status-validated { background: #c9ebcf; color: var(--good); }
+.validation { border-color: var(--accent); }
+.val-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.val-step { border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px; font-size: .9rem; }
+.val-step.done { background: #eef8ee; border-color: #bfe3c4; }
+.val-step.done strong::after { content: " ✓"; color: var(--good); }
+.val-step form { margin: 0; }
+.versions { margin: 8px 0 0; padding-inline-start: 22px; font-size: .9rem; }
+@media (max-width: 800px) { .val-steps { grid-template-columns: 1fr 1fr; } }
+
+/* edit */
+.edit label { display: block; margin-bottom: 10px; font-size: .9rem; color: var(--muted); }
+.edit label textarea, .edit label input, .edit label select { color: var(--ink); }
+select { font: inherit; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; margin-top: 4px; }
+.item-card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 0 0 12px; }
+.item-head { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.item-head .item-title { font-weight: 600; margin: 0; }
+.remove { color: var(--bad); flex-shrink: 0; }
+.fields-2, .fields-3, .fields-4 { display: grid; gap: 10px; }
+.fields-2 { grid-template-columns: 1fr 1fr; }
+.fields-3 { grid-template-columns: repeat(3, 1fr); }
+.fields-4 { grid-template-columns: repeat(4, 1fr); }
+.span-2 { grid-column: span 2; }
+@media (max-width: 700px) {
+  .fields-2, .fields-3, .fields-4 { grid-template-columns: 1fr; }
+  .span-2 { grid-column: auto; }
+}
+.card.highlight { border-color: var(--accent); background: var(--accent-soft); }
+.question { color: var(--ink) !important; font-weight: 600; }
+.notice { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; }
+.notice.good { background: #e5f4e4; color: var(--good); }
+.sticky-actions { position: sticky; bottom: 0; background: var(--bg); padding: 12px 0; display: flex; gap: 14px; align-items: center; border-top: 1px solid var(--line); }
+.approve-box { margin-top: 20px; display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.approve-box p { margin: 0; font-weight: 600; }
+.past-reviews ul { font-size: .9rem; }

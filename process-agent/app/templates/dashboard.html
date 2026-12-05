@@ -43,7 +43,7 @@
               <button type="submit">{{ "נתח מחדש" if iv.status == "analyzed" else "נתח והפק דוח" }}</button>
             </form>
             {% endif %}
-            {% if iv.status == "analyzed" %}<a href="/interviews/{{ iv.id }}/report">דוח</a>{% endif %}
+            {% if iv.status in ("analyzed", "in_review", "validated") %}<a href="/interviews/{{ iv.id }}/report">דוח</a>{% endif %}
           </td>
         </tr>
       {% endfor %}

@@ -85,3 +85,31 @@ SYNTHESIZER_SYSTEM = """\
 
 def synthesis_request(context: str, transcript: str) -> str:
     return f"{context}\n\nתמליל הראיון:\n<transcript>\n{transcript}\n</transcript>\n\nבנה/י את אפיון התפקיד."
+
+
+REVISER_SYSTEM = """\
+את/ה אנליסט/ית תהליכי עבודה בכיר/ה. לפניך אפיון תפקיד קיים, ותשובות והערות שהעובד/ת או המנהל/ת כתבו בשלב האימות. עדכן/י את האפיון כך שישקף אותן, והחזר/י את האפיון המלא לפי הסכמה.
+
+כללים:
+- דברי העובד/ת והמנהל/ת גוברים על התמליל ועל האפיון הקודם. אם הם סותרים זה את זה, העדף/י את המנהל/ת בנושאי מדיניות והחלטות, ואת העובד/ת בנושא איך העבודה נעשית בפועל, והוסף/י את הסתירה ל-open_questions.
+- שנה/י רק מה שהתשובות וההערות נוגעות בו. את כל השאר השאר/י בדיוק כפי שהוא, כולל ניסוחים.
+- שאלה שנענתה – הסר/י מ-open_questions. אם התשובה פותחת שאלה חדשה, הוסף/י אותה.
+- משימה שהעובד/ת אישר/ה או תיקן/ה – confidence גבוה. אם התשובה משנה תדירות או משך, עדכן/י גם את hours_per_week.
+- אם תשובה משנה את התמונה של הזמן או ההזדמנויות, עדכן/י את summary ואת opportunities בהתאם.
+- כל הטקסט בעברית, מלבד שמות מערכות וערכי enum.
+"""
+
+
+def revision_request(context: str, profile_json: str, feedback: list[tuple[str, str, str]]) -> str:
+    """feedback: (author, question, answer); question is '' for a general comment."""
+    who = {"employee": "העובד/ת", "manager": "המנהל/ת"}
+    lines = []
+    for author, question, answer in feedback:
+        if question:
+            lines.append(f"- שאלה: {question}\n  תשובת {who.get(author, author)}: {answer}")
+        else:
+            lines.append(f"- הערה של {who.get(author, author)}: {answer}")
+    return (
+        f"{context}\n\nהאפיון הנוכחי:\n<profile>\n{profile_json}\n</profile>\n\n"
+        f"תשובות והערות מהאימות:\n<feedback>\n" + "\n".join(lines) + "\n</feedback>\n\nעדכן/י את האפיון."
+    )

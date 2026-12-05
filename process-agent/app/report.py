@@ -33,7 +33,15 @@ SYSTEM_TYPE = {
     "paper": "נייר",
     "other": "אחר",
 }
-STATUS = {"new": "טרם התחיל", "active": "בתהליך", "completed": "הסתיים", "analyzed": "נותח"}
+STATUS = {
+    "new": "טרם התחיל",
+    "active": "בראיון",
+    "completed": "הראיון הסתיים",
+    "analyzed": "נותח",
+    "in_review": "באימות",
+    "validated": "אומת",
+}
+AUTHOR = {"ai": "Claude", "employee": "העובד/ת", "manager": "המנהל/ת"}
 
 
 @dataclass

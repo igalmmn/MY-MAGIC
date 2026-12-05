@@ -1,0 +1,217 @@
+{% extends "base.html" %}
+{% block title %}אימות אפיון: {{ p.role_title }}{% endblock %}
+
+{% macro freq_select(name, value) -%}
+<select name="{{ name }}">
+  {% for key, label in FREQUENCY.items() %}<option value="{{ key }}" {{ "selected" if key == value }}>{{ label }}</option>{% endfor %}
+</select>
+{%- endmacro %}
+
+{% macro level_select(name, value) -%}
+<select name="{{ name }}">
+  {% for key, label in LEVEL.items() %}<option value="{{ key }}" {{ "selected" if key == value }}>{{ label }}</option>{% endfor %}
+</select>
+{%- endmacro %}
+
+{% macro task_card(i, t, orig) -%}
+<fieldset class="item-card" data-row>
+  <input type="hidden" name="tasks-{{ i }}-orig" value="{{ orig }}">
+  <div class="item-head">
+    <input name="tasks-{{ i }}-name" value="{{ t.name if t else '' }}" placeholder="שם המשימה" class="item-title" {{ "required" if t }}>
+    <button type="button" class="link-btn remove" data-remove>הסר</button>
+  </div>
+  <div class="fields-3">
+    <label>תדירות {{ freq_select("tasks-" ~ i ~ "-frequency", t.frequency if t else "weekly") }}</label>
+    <label>דקות לפעם<input type="number" min="0" step="any" name="tasks-{{ i }}-minutes" value="{{ '%g'|format(t.time_per_occurrence_minutes) if t and t.time_per_occurrence_minutes is not none else '' }}"></label>
+    <label>שעות בשבוע<input type="number" min="0" step="any" name="tasks-{{ i }}-hours" value="{{ '%g'|format(t.hours_per_week) if t else '' }}" required></label>
+  </div>
+  <label>מערכות (מופרדות בפסיק)<input name="tasks-{{ i }}-systems" value="{{ t.systems|join(', ') if t else '' }}"></label>
+  <label>תיאור<textarea name="tasks-{{ i }}-description" rows="2">{{ t.description if t else '' }}</textarea></label>
+  <div class="fields-2">
+    <label>צעדים (שורה לכל צעד)<textarea name="tasks-{{ i }}-steps" rows="4">{{ t.steps|join('\n') if t else '' }}</textarea></label>
+    <label>נקודות כאב (שורה לכל אחת)<textarea name="tasks-{{ i }}-pain_points" rows="4">{{ t.pain_points|join('\n') if t else '' }}</textarea></label>
+  </div>
+</fieldset>
+{%- endmacro %}
+
+{% macro system_card(i, s, orig) -%}
+<fieldset class="item-card" data-row>
+  <input type="hidden" name="systems-{{ i }}-orig" value="{{ orig }}">
+  <div class="item-head">
+    <input name="systems-{{ i }}-name" value="{{ s.name if s else '' }}" placeholder="שם המערכת" class="item-title" {{ "required" if s }}>
+    <button type="button" class="link-btn remove" data-remove>הסר</button>
+  </div>
+  <div class="fields-3">
+    <label>סוג
+      <select name="systems-{{ i }}-type">
+        {% for key, label in SYSTEM_TYPE.items() %}<option value="{{ key }}" {{ "selected" if s and key == s.type or not s and key == "other" }}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="span-2">למה משתמשים בה<input name="systems-{{ i }}-purpose" value="{{ s.purpose if s else '' }}"></label>
+  </div>
+  <div class="fields-2">
+    <label>שעות בשבוע<input type="number" min="0" step="any" name="systems-{{ i }}-hours" value="{{ '%g'|format(s.hours_per_week) if s and s.hours_per_week is not none else '' }}"></label>
+    <label>העתקה ידנית של נתונים (שורה לכל אחת)<textarea name="systems-{{ i }}-manual_transfers" rows="2">{{ s.manual_transfers|join('\n') if s else '' }}</textarea></label>
+  </div>
+</fieldset>
+{%- endmacro %}
+
+{% macro opp_card(i, o, orig) -%}
+<fieldset class="item-card" data-row>
+  <input type="hidden" name="opps-{{ i }}-orig" value="{{ orig }}">
+  <div class="item-head">
+    <input name="opps-{{ i }}-task_name" value="{{ o.task_name if o else '' }}" placeholder="משימה" class="item-title">
+    <button type="button" class="link-btn remove" data-remove>הסר</button>
+  </div>
+  <label>הצעה<textarea name="opps-{{ i }}-description" rows="2" {{ "required" if o }}>{{ o.description if o else '' }}</textarea></label>
+  <div class="fields-4">
+    <label>פעולה
+      <select name="opps-{{ i }}-action">
+        {% for key, label in ACTION.items() %}<option value="{{ key }}" {{ "selected" if o and key == o.action or not o and key == "automate" }}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>ערך {{ level_select("opps-" ~ i ~ "-value", o.value if o else "medium") }}</label>
+    <label>מאמץ {{ level_select("opps-" ~ i ~ "-effort", o.effort if o else "medium") }}</label>
+    <label>חיסכון (ש'/שבוע)<input type="number" min="0" step="any" name="opps-{{ i }}-hours_saved" value="{{ '%g'|format(o.est_hours_saved_per_week) if o and o.est_hours_saved_per_week is not none else '' }}"></label>
+  </div>
+</fieldset>
+{%- endmacro %}
+
+{% block content %}
+<main class="page edit">
+  <header class="page-head">
+    {% if manager %}<p class="muted"><a href="/interviews/{{ iv.id }}/report">← חזרה לדוח</a></p>{% endif %}
+    <h1>{{ "עריכת" if manager else "אימות" }} אפיון התפקיד: {{ p.role_title }}</h1>
+    {% if not manager %}
+      <p>זה האפיון שנבנה מהראיון שלך. עבור/עברי עליו, תקן/י מה שלא מדויק, וענה/עני על השאלות הפתוחות. בסוף לחץ/י "שמור", ואם הכול נכון – "אני מאשר/ת".</p>
+    {% endif %}
+    <p class="muted">גרסה {{ v.versions|length }} · עודכנה {{ v.latest.created_at[:10] }}</p>
+  </header>
+
+  {% if saved %}<div class="notice good">השינויים נשמרו. תודה!</div>{% endif %}
+  {% if approved %}<div class="notice good">אישרת את האפיון. תודה רבה!</div>{% endif %}
+  {% if not manager and v.employee_current and not approved %}<div class="notice good">כבר אישרת את הגרסה הזו.</div>{% endif %}
+
+  <form method="post" action="{{ action }}" id="edit-form">
+    {% if manager %}
+    <section class="card">
+      <h2>תקציר ומטרה</h2>
+      <label>תקציר<textarea name="summary" rows="4">{{ p.summary }}</textarea></label>
+      <label>מטרת התפקיד<textarea name="purpose" rows="2">{{ p.purpose }}</textarea></label>
+    </section>
+    {% endif %}
+
+    {% if p.open_questions %}
+    <section class="card highlight">
+      <h2>שאלות פתוחות</h2>
+      <p class="muted">אלה דברים שלא היו ברורים מהראיון. תשובה קצרה מספיקה.</p>
+      {% for q in p.open_questions %}
+        <label class="question">{{ q }}<textarea name="answer-{{ loop.index0 }}" rows="2" placeholder="תשובה"></textarea></label>
+      {% endfor %}
+    </section>
+    {% endif %}
+
+    <section class="card">
+      <h2>תחומי אחריות</h2>
+      <label>שורה לכל תחום<textarea name="responsibilities" rows="4">{{ p.responsibilities|join('\n') }}</textarea></label>
+    </section>
+
+    <section class="card">
+      <h2>משימות</h2>
+      <p class="muted">שעות בשבוע הן ממוצע. משימה חודשית של 4 שעות ≈ שעה בשבוע.</p>
+      <div class="rows" data-list="tasks">
+        {% for t in p.tasks %}{{ task_card(loop.index0, t, loop.index0) }}{% endfor %}
+      </div>
+      <template id="tpl-tasks">{{ task_card("__N__", none, -1) }}</template>
+      <button type="button" data-add="tasks">+ הוסף משימה</button>
+    </section>
+
+    <section class="card">
+      <h2>מערכות וכלים</h2>
+      <div class="rows" data-list="systems">
+        {% for s in p.systems %}{{ system_card(loop.index0, s, loop.index0) }}{% endfor %}
+      </div>
+      <template id="tpl-systems">{{ system_card("__N__", none, -1) }}</template>
+      <button type="button" data-add="systems">+ הוסף מערכת</button>
+    </section>
+
+    {% if manager %}
+    <section class="card">
+      <h2>הזדמנויות</h2>
+      <div class="rows" data-list="opps">
+        {% for o in p.opportunities %}{{ opp_card(loop.index0, o, loop.index0) }}{% endfor %}
+      </div>
+      <template id="tpl-opps">{{ opp_card("__N__", none, -1) }}</template>
+      <button type="button" data-add="opps">+ הוסף הזדמנות</button>
+    </section>
+
+    <section class="card fields-2">
+      <label>נקודות כאב (שורה לכל אחת)<textarea name="pain_points" rows="4">{{ p.pain_points|join('\n') }}</textarea></label>
+      <label>ידע קריטי (שורה לכל פריט)<textarea name="key_knowledge" rows="4">{{ p.key_knowledge|join('\n') }}</textarea></label>
+      <label class="span-2">שאלות פתוחות (שורה לכל שאלה)<textarea name="open_questions" rows="3">{{ p.open_questions|join('\n') }}</textarea></label>
+    </section>
+    {% endif %}
+
+    <section class="card">
+      <h2>הערות</h2>
+      <label>משהו שחסר או לא מדויק, ולא מצאת איפה לתקן?<textarea name="comment" rows="3"></textarea></label>
+      {% if v.reviews %}
+        <details class="past-reviews">
+          <summary>תשובות והערות שכבר נשלחו ({{ v.reviews|length }})</summary>
+          <ul>{% for r in v.reviews %}<li>{% if r.question %}<strong>{{ r.question }}</strong> – {% endif %}{{ r.answer }} <span class="muted">({{ "עובד/ת" if r.author == "employee" else "מנהל/ת" }})</span></li>{% endfor %}</ul>
+        </details>
+      {% endif %}
+    </section>
+
+    <div class="sticky-actions">
+      <button type="submit" class="primary">שמור</button>
+      {% if manager %}<a href="/interviews/{{ iv.id }}/report">ביטול</a>{% endif %}
+    </div>
+  </form>
+
+  {% if not manager %}
+  <form method="post" action="/i/{{ iv.token }}/approve" class="card approve-box" id="approve-form">
+    <p>האפיון משקף נכון את העבודה שלי?</p>
+    <button type="submit" class="primary">אני מאשר/ת את האפיון</button>
+  </form>
+  {% endif %}
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const form = document.getElementById("edit-form");
+  let dirty = false;
+  form.addEventListener("input", () => (dirty = true));
+  form.addEventListener("submit", () => (dirty = false));
+  window.addEventListener("beforeunload", e => { if (dirty) e.preventDefault(); });
+
+  // Each list keeps its own counter, so a new row never reuses a row number.
+  const next = {};
+  document.querySelectorAll("[data-list]").forEach(list => {
+    next[list.dataset.list] = list.querySelectorAll("[data-row]").length;
+  });
+  document.querySelectorAll("[data-add]").forEach(btn => btn.addEventListener("click", () => {
+    const name = btn.dataset.add;
+    const html = document.getElementById(`tpl-${name}`).innerHTML.replaceAll("__N__", next[name]++);
+    const list = document.querySelector(`[data-list="${name}"]`);
+    list.insertAdjacentHTML("beforeend", html);
+    list.lastElementChild.querySelector("input:not([type=hidden])").focus();
+    dirty = true;
+  }));
+  form.addEventListener("click", e => {
+    if (!e.target.matches("[data-remove]")) return;
+    const row = e.target.closest("[data-row]");
+    const title = row.querySelector(".item-title").value;
+    if (title && !confirm(`להסיר את "${title}"?`)) return;
+    row.remove();
+    dirty = true;
+  });
+
+  const approve = document.getElementById("approve-form");
+  if (approve) approve.addEventListener("submit", e => {
+    if (dirty && !confirm("יש שינויים שלא נשמרו. לאשר בלי לשמור אותם?")) e.preventDefault();
+    else dirty = false;
+  });
+</script>
+{% endblock %}

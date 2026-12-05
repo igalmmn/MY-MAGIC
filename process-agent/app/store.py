@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS interviews (
     role_title TEXT NOT NULL,
     department TEXT NOT NULL,
     notes TEXT NOT NULL,
-    status TEXT NOT NULL,            -- new | active | completed | analyzed
+    status TEXT NOT NULL,            -- new | active | completed | analyzed | in_review | validated
     created_at TEXT NOT NULL,
     completed_at TEXT
 );
@@ -38,7 +38,29 @@ CREATE TABLE IF NOT EXISTS profiles (
     profile_json TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    interview_id INTEGER NOT NULL REFERENCES interviews(id),
+    author TEXT NOT NULL,            -- employee | manager
+    question TEXT NOT NULL,          -- the open question answered; '' for a general comment
+    answer TEXT NOT NULL,
+    incorporated INTEGER NOT NULL DEFAULT 0,  -- 1 once the reviser folded it into a profile
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    interview_id INTEGER NOT NULL REFERENCES interviews(id),
+    profile_id INTEGER NOT NULL REFERENCES profiles(id),
+    role TEXT NOT NULL,              -- employee | manager
+    created_at TEXT NOT NULL
+);
 """
+
+# Columns added after the first release; added to existing databases on startup.
+MIGRATIONS = [
+    ("profiles", "author", "TEXT NOT NULL DEFAULT 'ai'"),  # ai | employee | manager
+    ("profiles", "note", "TEXT NOT NULL DEFAULT ''"),
+]
 
 
 def _now() -> str:
@@ -75,6 +97,11 @@ class Store:
         self._lock = threading.Lock()
         with self._lock:
             self._db.executescript(SCHEMA)
+            for table, column, decl in MIGRATIONS:
+                existing = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
+                if column not in existing:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            self._db.commit()
 
     def _one(self, sql: str, args: tuple) -> sqlite3.Row | None:
         with self._lock:
@@ -153,15 +180,94 @@ class Store:
             f"{speaker[m.role]}: {m.display_text}" for m in self.messages(interview_id) if m.visible
         )
 
-    # profiles
-    def save_profile(self, interview_id: int, profile: RoleProfile) -> None:
-        self._write(
-            "INSERT INTO profiles (interview_id, profile_json, created_at) VALUES (?, ?, ?)",
-            (interview_id, profile.model_dump_json(), _now()),
+    # profiles (every save is a new version; the latest is the current one)
+    def save_profile(self, interview_id: int, profile: RoleProfile, author: str = "ai", note: str = "") -> int:
+        return self._write(
+            "INSERT INTO profiles (interview_id, profile_json, created_at, author, note) VALUES (?, ?, ?, ?, ?)",
+            (interview_id, profile.model_dump_json(), _now(), author, note),
         )
 
     def latest_profile(self, interview_id: int) -> RoleProfile | None:
-        row = self._one(
-            "SELECT profile_json FROM profiles WHERE interview_id = ? ORDER BY id DESC LIMIT 1", (interview_id,)
+        version = self.latest_version(interview_id)
+        return version.profile if version else None
+
+    def latest_version(self, interview_id: int) -> "ProfileVersion | None":
+        row = self._one("SELECT * FROM profiles WHERE interview_id = ? ORDER BY id DESC LIMIT 1", (interview_id,))
+        return ProfileVersion.from_row(row) if row else None
+
+    def versions(self, interview_id: int) -> list["ProfileVersion"]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM profiles WHERE interview_id = ? ORDER BY id", (interview_id,)
+            ).fetchall()
+        return [ProfileVersion.from_row(r) for r in rows]
+
+    # reviews: answers to open questions and general comments
+    def add_review(self, interview_id: int, author: str, question: str, answer: str) -> None:
+        self._write(
+            "INSERT INTO reviews (interview_id, author, question, answer, created_at) VALUES (?, ?, ?, ?, ?)",
+            (interview_id, author, question.strip(), answer.strip(), _now()),
         )
-        return RoleProfile.model_validate_json(row["profile_json"]) if row else None
+
+    def reviews(self, interview_id: int, pending_only: bool = False) -> list["Review"]:
+        sql = "SELECT * FROM reviews WHERE interview_id = ?" + (" AND incorporated = 0" if pending_only else "")
+        with self._lock:
+            rows = self._db.execute(sql + " ORDER BY id", (interview_id,)).fetchall()
+        return [Review(**{k: r[k] for k in ("id", "author", "question", "answer", "incorporated", "created_at")})
+                for r in rows]
+
+    def mark_incorporated(self, review_ids: list[int]) -> None:
+        with self._lock:
+            self._db.executemany("UPDATE reviews SET incorporated = 1 WHERE id = ?", [(i,) for i in review_ids])
+            self._db.commit()
+
+    # approvals: who approved which version
+    def approve(self, interview_id: int, profile_id: int, role: str) -> None:
+        self._write(
+            "INSERT INTO approvals (interview_id, profile_id, role, created_at) VALUES (?, ?, ?, ?)",
+            (interview_id, profile_id, role, _now()),
+        )
+
+    def last_approval(self, interview_id: int, role: str) -> "Approval | None":
+        row = self._one(
+            "SELECT profile_id, role, created_at FROM approvals WHERE interview_id = ? AND role = ?"
+            " ORDER BY id DESC LIMIT 1",
+            (interview_id, role),
+        )
+        return Approval(**dict(row)) if row else None
+
+
+@dataclass
+class ProfileVersion:
+    id: int
+    profile: RoleProfile
+    author: str
+    note: str
+    created_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> "ProfileVersion":
+        return cls(
+            id=row["id"],
+            profile=RoleProfile.model_validate_json(row["profile_json"]),
+            author=row["author"],
+            note=row["note"],
+            created_at=row["created_at"],
+        )
+
+
+@dataclass
+class Review:
+    id: int
+    author: str
+    question: str
+    answer: str
+    incorporated: int
+    created_at: str
+
+
+@dataclass
+class Approval:
+    profile_id: int
+    role: str
+    created_at: str

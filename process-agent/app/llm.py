@@ -35,6 +35,8 @@ class LLM(Protocol):
 
     def synthesize(self, context: str, transcript: str) -> RoleProfile: ...
 
+    def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile: ...
+
 
 @dataclass
 class AnthropicLLM:
@@ -81,21 +83,30 @@ class AnthropicLLM:
         return InterviewTurn(text=text, api_content=blocks)
 
     def synthesize(self, context: str, transcript: str) -> RoleProfile:
+        return self._profile_call(
+            prompts.SYNTHESIZER_SYSTEM, prompts.synthesis_request(context, transcript), "לנתח את התמליל"
+        )
+
+    def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile:
+        request = prompts.revision_request(context, profile.model_dump_json(indent=1), feedback)
+        return self._profile_call(prompts.REVISER_SYSTEM, request, "לעדכן את האפיון")
+
+    def _profile_call(self, system: str, request: str, what: str) -> RoleProfile:
         with self.client.beta.messages.stream(
             model=self.settings.model,
             max_tokens=64000,
-            system=prompts.SYNTHESIZER_SYSTEM,
+            system=system,
             output_config={"effort": self.settings.synthesis_effort},
             output_format=RoleProfile,
-            messages=[{"role": "user", "content": prompts.synthesis_request(context, transcript)}],
+            messages=[{"role": "user", "content": request}],
             **self._extra(),
         ) as stream:
             message = stream.get_final_message()
 
         if message.stop_reason == "refusal":
-            raise LLMError("המודל סירב לנתח את התמליל.")
+            raise LLMError(f"המודל סירב {what}.")
         if message.stop_reason == "max_tokens":
-            raise LLMError("האפיון ארוך מדי ונקטע. נסו שוב או קצרו את הראיון.")
+            raise LLMError("האפיון ארוך מדי ונקטע. נסו שוב.")
         if message.parsed_output is None:
             raise LLMError("לא התקבל אפיון תקין מהמודל.")
         return message.parsed_output
@@ -132,6 +143,16 @@ class DemoLLM:
 
     def synthesize(self, context: str, transcript: str) -> RoleProfile:
         return demo_profile()
+
+    def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile:
+        # Scripted stand-in: drop the answered questions and note the comments in the summary.
+        answered = {question for _, question, _ in feedback if question}
+        comments = [answer for _, question, answer in feedback if not question]
+        data = profile.model_dump()
+        data["open_questions"] = [q for q in profile.open_questions if q not in answered]
+        if comments:
+            data["summary"] = profile.summary + " (עודכן לפי הערות האימות.)"
+        return RoleProfile.model_validate(data)
 
 
 def demo_profile() -> RoleProfile:

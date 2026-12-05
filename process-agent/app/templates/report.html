@@ -16,6 +16,59 @@
     </div>
   </header>
 
+  {% set emp_label = ("אישר/ה את הגרסה הנוכחית" if val.employee_current else "אישר/ה גרסה קודמת") if val.employee else "טרם אישר/ה" %}
+  {% set mgr_label = ("אישר/ה את הגרסה הנוכחית" if val.manager_current else "אישר/ה גרסה קודמת") if val.manager else "טרם אישר/ה" %}
+  <section class="card validation no-print">
+    <h2>אימות</h2>
+    <div class="val-steps">
+      <div class="val-step {{ 'done' if iv.status in ('in_review', 'validated') }}">
+        <strong>1. נשלח לעובד/ת</strong>
+        {% if iv.status in ("in_review", "validated") %}
+          <span>קישור: <button type="button" class="link-btn" data-copy="{{ review_link }}">העתק</button></span>
+        {% else %}
+          <form method="post" action="/interviews/{{ iv.id }}/send-review"><button type="submit">שלח לאימות העובד/ת</button></form>
+        {% endif %}
+      </div>
+      <div class="val-step {{ 'done' if val.employee_current }}">
+        <strong>2. העובד/ת</strong>
+        <span>{{ emp_label }}{% if val.employee %} · {{ val.employee.created_at[:10] }}{% endif %}</span>
+      </div>
+      <div class="val-step {{ 'done' if not val.pending }}">
+        <strong>3. תשובות והערות</strong>
+        {% if val.pending %}
+          <span>{{ val.pending|length }} ממתינות לשילוב</span>
+          <form method="post" action="/interviews/{{ iv.id }}/incorporate" class="busy-form">
+            <button type="submit">שלב באפיון עם Claude</button>
+          </form>
+        {% else %}
+          <span>{{ "הכול שולב" if val.reviews else "אין עדיין" }}</span>
+        {% endif %}
+      </div>
+      <div class="val-step {{ 'done' if val.manager_current }}">
+        <strong>4. אישור מנהל/ת</strong>
+        <span>{{ mgr_label }}</span>
+        {% if not val.manager_current %}
+          <form method="post" action="/interviews/{{ iv.id }}/approve"
+                {% if not val.employee_current %}onsubmit="return confirm('העובד/ת עדיין לא אישר/ה את הגרסה הזו. לאשר בכל זאת?')"{% endif %}>
+            <button type="submit" class="primary">אישור סופי</button>
+          </form>
+        {% endif %}
+      </div>
+    </div>
+    <p class="toolbar"><a href="/interviews/{{ iv.id }}/edit">ערוך את האפיון</a></p>
+    <details>
+      <summary>היסטוריית גרסאות ({{ val.versions|length }})</summary>
+      <ol class="versions">
+        {% for ver in val.versions %}
+          <li>{{ ver.created_at[:16]|replace("T", " ") }} · {{ AUTHOR.get(ver.author, ver.author) }}{% if ver.note %} · {{ ver.note }}{% endif %}
+            {% if val.employee and val.employee.profile_id == ver.id %}<span class="chip">אושר ע"י העובד/ת</span>{% endif %}
+            {% if val.manager and val.manager.profile_id == ver.id %}<span class="chip">אושר ע"י המנהל/ת</span>{% endif %}
+          </li>
+        {% endfor %}
+      </ol>
+    </details>
+  </section>
+
   <section class="card">
     <h2>תקציר</h2>
     <p class="lead">{{ p.summary }}</p>
@@ -150,11 +203,16 @@
   </section>
 
   <section class="card">
-    <h2>שאלות פתוחות לאימות</h2>
+    <h2>שאלות פתוחות ואימות</h2>
     <ul class="checklist">{% for q in p.open_questions %}<li>☐ {{ q }}</li>{% endfor %}</ul>
+    {% if val.reviews %}
+      <h3>תשובות והערות מהאימות</h3>
+      <ul>{% for r in val.reviews %}<li>{% if r.question %}<strong>{{ r.question }}</strong> – {% endif %}{{ r.answer }} <span class="muted">({{ AUTHOR.get(r.author, r.author) }})</span></li>{% endfor %}</ul>
+    {% endif %}
     <div class="signoff">
-      <div>אושר על ידי העובד/ת: ____________ תאריך: ________</div>
-      <div>אושר על ידי המנהל/ת: ____________ תאריך: ________</div>
+      <div>העובד/ת: {{ emp_label }}{% if val.employee %} ({{ val.employee.created_at[:10] }}){% endif %}</div>
+      <div>המנהל/ת: {{ mgr_label }}{% if val.manager %} ({{ val.manager.created_at[:10] }}){% endif %}</div>
+      <div>גרסה {{ val.versions|length }}, עודכנה {{ val.latest.created_at[:10] }}</div>
     </div>
   </section>
 
@@ -172,6 +230,16 @@
 {% endblock %}
 {% block scripts %}
 <script>
+  document.querySelectorAll("[data-copy]").forEach(btn => btn.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(btn.dataset.copy);
+    btn.textContent = "הועתק ✓";
+    setTimeout(() => (btn.textContent = "העתק"), 1500);
+  }));
+  document.querySelectorAll(".busy-form").forEach(f => f.addEventListener("submit", () => {
+    const b = f.querySelector("button");
+    b.disabled = true;
+    b.textContent = "מעדכן… (עד דקה או שתיים)";
+  }));
   // Open every task's details for printing, and restore afterwards.
   let closed = [];
   window.addEventListener("beforeprint", () => {
