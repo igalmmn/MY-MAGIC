@@ -1,6 +1,8 @@
 """Web app: admin dashboard, the employee's interview chat, and the role report."""
 
+import re
 import secrets
+import time
 from pathlib import Path
 
 from typing import Literal
@@ -12,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from . import consolidate, editing, prompts, report, speech
+from . import consolidate, editing, erp_log, prompts, report, speech, survey
 from .config import Settings
 from .llm import LLM, LLMError, make_llm
 from .store import Interview, Role, Store
@@ -49,6 +51,7 @@ def create_app(
         SYSTEM_TYPE=report.SYSTEM_TYPE,
         STATUS=report.STATUS,
         AUTHOR=report.AUTHOR,
+        REPETITIVE_LABEL=survey.REPETITIVE,
         demo=settings.demo,
     )
     basic = HTTPBasic(auto_error=False)
@@ -77,7 +80,13 @@ def create_app(
         return found
 
     def context_of(iv: Interview) -> str:
-        return prompts.interview_context(iv.employee_name, iv.role_title, iv.department, iv.notes)
+        answers = store.get_survey(iv.id)
+        return prompts.interview_context(
+            iv.employee_name, iv.role_title, iv.department, iv.notes, survey.to_text(answers) if answers else ""
+        )
+
+    def logs_text(iv: Interview) -> str:
+        return "\n\n".join(erp_log.to_text(summary) for _, _, summary in store.logs(iv.id))
 
     def visible_messages(iv: Interview) -> list[dict]:
         return [{"role": m.role, "text": m.display_text, "via": m.via} for m in store.messages(iv.id) if m.visible]
@@ -105,6 +114,8 @@ def create_app(
                 "roles": roles,
                 "suggestions": role_suggestions(interviews, roles),
                 "PROFILE_STATUSES": PROFILE_STATUSES,
+                "surveyed": store.surveyed_ids(),
+                "profiled": store.profiled_ids(),
             },
         )
 
@@ -127,22 +138,25 @@ def create_app(
         role_title: str = Form(...),
         department: str = Form(""),
         notes: str = Form(""),
+        with_survey: str = Form(""),
     ):
-        store.create_interview(employee_name, role_title, department, notes)
+        store.create_interview(employee_name, role_title, department, notes, survey=bool(with_survey))
         return RedirectResponse("/", status_code=303)
 
     @app.post("/interviews/{interview_id}/analyze", dependencies=[Depends(admin)])
     def analyze(interview_id: int):
         iv = interview_or_404(interview_id)
         transcript = store.transcript(iv.id)
-        if not transcript.strip():
-            raise HTTPException(400, "אין עדיין תמליל לנתח")
+        if not transcript.strip() and store.get_survey(iv.id) is None:
+            raise HTTPException(400, "אין עדיין ראיון או שאלון לנתח")
         try:
-            profile = llm.synthesize(context_of(iv), transcript)
+            profile = llm.synthesize(context_of(iv), transcript, logs_text(iv))
         except LLMError as e:
             raise HTTPException(502, str(e)) from e
-        store.save_profile(iv.id, profile, author="ai", note="נבנה מהראיון")
-        store.set_status(iv.id, "analyzed")
+        note = "נבנה מהראיון" if transcript.strip() else "נבנה מהשאלון בלבד"
+        store.save_profile(iv.id, profile, author="ai", note=note + (" ונתוני המערכת" if store.logs(iv.id) else ""))
+        if iv.status != "new":  # a profile from the questionnaire alone leaves the interview open for the employee
+            store.set_status(iv.id, "analyzed")
         return RedirectResponse(f"/interviews/{iv.id}/report", status_code=303)
 
     @app.get("/interviews/{interview_id}/report", response_class=HTMLResponse, dependencies=[Depends(admin)])
@@ -161,6 +175,8 @@ def create_app(
                 "val": validation(iv),
                 "review_link": f"{request.base_url}i/{iv.token}/review",
                 "transcript": visible_messages(iv),
+                "answers": store.get_survey(iv.id),
+                "logs": log_view(iv),
             },
         )
 
@@ -235,6 +251,8 @@ def create_app(
         iv = interview_or_404(interview_id)
         if store.latest_profile(iv.id) is None:
             raise HTTPException(400, "צריך קודם לנתח את הראיון")
+        if iv.status in ("new", "active"):
+            raise HTTPException(400, "אפשר לשלוח לאימות אחרי שהראיון הסתיים")
         if iv.status != "validated":
             store.set_status(iv.id, "in_review")
         return RedirectResponse(f"/interviews/{iv.id}/report", status_code=303)
@@ -265,6 +283,154 @@ def create_app(
             raise HTTPException(400, "עדיין אין אפיון")
         store.approve(iv.id, latest.id, "manager")
         store.set_status(iv.id, "validated")
+        return RedirectResponse(f"/interviews/{iv.id}/report", status_code=303)
+
+    # ---- the questionnaire before the interview -----------------------------------------------
+    def survey_open(iv: Interview) -> bool:
+        return bool(iv.survey) and iv.status == "new"
+
+    @app.get("/i/{token}/survey", response_class=HTMLResponse)
+    def survey_page(request: Request, token: str):
+        iv = by_token_or_404(token)
+        if not survey_open(iv):
+            return RedirectResponse(f"/i/{token}", status_code=303)
+        return templates.TemplateResponse(
+            request,
+            "survey.html",
+            {
+                "iv": iv,
+                "answers": store.get_survey(iv.id),
+                "SYSTEM_CHOICES": survey.SYSTEM_CHOICES,
+                "CHANNELS": sorted(survey.CHANNELS),
+                "REPETITIVE": survey.REPETITIVE,
+            },
+        )
+
+    @app.post("/i/{token}/survey")
+    async def submit_survey(request: Request, token: str):
+        iv = by_token_or_404(token)
+        if not survey_open(iv):
+            raise HTTPException(409, "השאלון כבר נסגר, כי הראיון התחיל")
+        try:
+            answers = survey.parse_form(await request.form())
+        except survey.SurveyError as e:
+            raise HTTPException(400, str(e)) from e
+        store.save_survey(iv.id, answers)
+        return RedirectResponse(f"/i/{token}?survey=1", status_code=303)
+
+    # ---- system logs (ERP etc.) ----------------------------------------------------------------
+    uploads = Path(settings.db_path).resolve().parent / "uploads" if settings.db_path != ":memory:" else Path("/tmp/pa-uploads")
+    STASH_ID = re.compile(r"^[0-9a-f]{16}\.(xlsx|xlsm|csv|txt|tsv)$")
+
+    def stash(data: bytes, filename: str) -> str:
+        """Keeps an upload between the column-mapping step and the summary; deleted after, or within an hour."""
+        uploads.mkdir(parents=True, exist_ok=True)
+        for old in uploads.iterdir():
+            if old.stat().st_mtime < time.time() - 3600:
+                old.unlink(missing_ok=True)
+        name = secrets.token_hex(8) + (Path(filename).suffix.lower() or ".csv")
+        (uploads / name).write_bytes(data)
+        return name
+
+    def log_view(iv: Interview):
+        logs = store.logs(iv.id)
+        profile_version = store.latest_version(iv.id)
+        found = store.latest_log_match(iv.id)
+        view = None
+        if logs and profile_version and found:
+            view = erp_log.compare(profile_version.profile, [s for _, _, s in logs], found[1])
+        return {
+            "logs": logs,
+            "view": view,
+            "matched_at": found[2] if found else None,
+            "stale": bool(found and profile_version and found[0] != profile_version.id),
+        }
+
+    @app.get("/interviews/{interview_id}/logs", response_class=HTMLResponse, dependencies=[Depends(admin)])
+    def logs_page(request: Request, interview_id: int):
+        iv = interview_or_404(interview_id)
+        return templates.TemplateResponse(
+            request, "logs.html", {"iv": iv, "logs": store.logs(iv.id), "step": "upload", "has_profile": store.latest_profile(iv.id) is not None}
+        )
+
+    @app.post("/interviews/{interview_id}/logs", response_class=HTMLResponse, dependencies=[Depends(admin)])
+    def upload_log(request: Request, interview_id: int, file: UploadFile = File(...), system: str = Form("ERP")):
+        iv = interview_or_404(interview_id)
+        data = file.file.read(erp_log.MAX_BYTES + 1)
+        filename = Path(file.filename or "log.csv").name
+        try:
+            table = erp_log.read_table(filename, data)
+        except erp_log.LogError as e:
+            raise HTTPException(400, str(e)) from e
+        mapping = erp_log.guess_mapping(table.headers)
+        return templates.TemplateResponse(
+            request,
+            "logs.html",
+            {
+                "iv": iv,
+                "step": "map",
+                "stash": stash(data, filename),
+                "filename": filename,
+                "system": system.strip() or "ERP",
+                "table": table,
+                "preview": table.rows[:5],
+                "mapping": mapping,
+                "ROLES": erp_log.ROLES,
+                "users": erp_log.users(table, mapping),
+            },
+        )
+
+    @app.post("/interviews/{interview_id}/logs/confirm", dependencies=[Depends(admin)])
+    async def confirm_log(request: Request, interview_id: int):
+        iv = interview_or_404(interview_id)
+        form = await request.form()
+        name = str(form.get("stash") or "")
+        if not STASH_ID.match(name) or not (uploads / name).exists():
+            raise HTTPException(400, "הקובץ כבר לא זמין. העלו אותו שוב.")
+        path = uploads / name
+        try:
+            table = erp_log.read_table(name, path.read_bytes())
+            mapping = {
+                role: int(form[role]) if str(form.get(role) or "").isdigit() else None for role in erp_log.ROLES
+            }
+            if mapping["user"] is not None and not form.get("log_user"):
+                raise erp_log.LogError("בחרו את המשתמש של העובד/ת.")
+            summary = erp_log.summarize(
+                table, mapping, str(form.get("log_user") or ""), str(form.get("system") or "ERP")
+            )
+        except erp_log.LogError as e:
+            raise HTTPException(400, str(e)) from e
+        path.unlink(missing_ok=True)
+        store.add_log(iv.id, str(form.get("filename") or name), summary)
+        return RedirectResponse(f"/interviews/{iv.id}/logs", status_code=303)
+
+    @app.post("/interviews/{interview_id}/logs/{log_id}/delete", dependencies=[Depends(admin)])
+    def delete_log(interview_id: int, log_id: int):
+        iv = interview_or_404(interview_id)
+        store.delete_log(iv.id, log_id)
+        return RedirectResponse(f"/interviews/{iv.id}/logs", status_code=303)
+
+    @app.post("/interviews/{interview_id}/logs/match", dependencies=[Depends(admin)])
+    def match_logs(interview_id: int):
+        iv = interview_or_404(interview_id)
+        latest = store.latest_version(iv.id)
+        if latest is None or not store.logs(iv.id):
+            raise HTTPException(400, "צריך אפיון ולוג אחד לפחות")
+        try:
+            match = llm.match_log(context_of(iv), latest.profile, logs_text(iv))
+        except LLMError as e:
+            raise HTTPException(502, str(e)) from e
+        store.save_log_match(iv.id, latest.id, match)
+        return RedirectResponse(f"/interviews/{iv.id}/report#logs", status_code=303)
+
+    @app.post("/interviews/{interview_id}/logs/to-review", dependencies=[Depends(admin)])
+    def log_insights_to_review(interview_id: int):
+        """The findings become manager comments, which "שלב באפיון עם Claude" folds into the profile."""
+        iv = interview_or_404(interview_id)
+        found = store.latest_log_match(iv.id)
+        if found:
+            for insight in found[1].insights:
+                store.add_review(iv.id, "manager", "", f"מנתוני המערכת: {insight}")
         return RedirectResponse(f"/interviews/{iv.id}/report", status_code=303)
 
     # ---- roles: several interviews of one role, consolidated ---------------------------------
@@ -395,8 +561,12 @@ def create_app(
         iv = by_token_or_404(token)
         if iv.status in REVIEW_STATUSES:
             return RedirectResponse(f"/i/{token}/review", status_code=303)
+        if survey_open(iv) and store.get_survey(iv.id) is None:
+            return RedirectResponse(f"/i/{token}/survey", status_code=303)
         stt = settings.stt if settings.stt in ("browser", "whisper") else "off"
-        return templates.TemplateResponse(request, "interview.html", {"iv": iv, "stt": stt})
+        return templates.TemplateResponse(
+            request, "interview.html", {"iv": iv, "stt": stt, "surveyed": store.get_survey(iv.id) is not None}
+        )
 
     @app.get("/api/i/{token}/messages")
     def get_messages(token: str):

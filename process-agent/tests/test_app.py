@@ -415,3 +415,174 @@ def test_transcription_off_by_default_and_stt_off_hides_voice(client, tmp_path):
     token = make_interview(off)
     page = off.get(f"/i/{token}").text
     assert 'data-stt="off"' in page and "בדיבור" not in page.split('id="consent"')[1].split("</section>")[0]
+
+
+# ---- questionnaire before the interview ---------------------------------------------------------
+
+from pathlib import Path
+
+from starlette.datastructures import FormData
+
+from app import erp_log, survey
+from app.schema import ActionRef, LogMatch, TaskActions
+
+SAMPLE_LOG = Path(__file__).parent.parent / "samples" / "erp_log_sample.csv"
+
+
+def survey_form(**extra):
+    items = [
+        ("purpose", "שההזמנות יסופקו בזמן"),
+        ("tasks-0-name", "עדכון הזמנות"), ("tasks-0-frequency", "daily"), ("tasks-0-minutes", "90"),
+        ("tasks-0-systems", "ERP"), ("tasks-0-systems", "Excel"), ("tasks-0-frustration", "4"), ("tasks-0-repetitive", "yes"),
+        ("tasks-3-name", "ספירת מלאי"), ("tasks-3-frequency", "ad_hoc"), ("tasks-3-times", "2"), ("tasks-3-minutes", "120"),
+        ("tasks-5-name", ""), ("tasks-5-frequency", "daily"),  # an empty row is ignored
+        ("systems", "ERP"), ("systems", "Excel"), ("systems", "WhatsApp"), ("systems", "לא קיים"), ("systems_other", "Priority, ERP"),
+        ("sys-0-copy", "yes"), ("sys-0-copy_detail", "תאריכים מהמייל"), ("sys-2-channel", "אישורי ספקים"),
+        ("time_waster", "העתקות"),
+    ]
+    items += list(extra.items())
+    return FormData(items)
+
+
+def test_survey_parse_and_hours():
+    s = survey.parse_form(survey_form())
+    assert [t.name for t in s.tasks] == ["עדכון הזמנות", "ספירת מלאי"]
+    assert s.tasks[0].hours_per_week == pytest.approx(7.5)
+    assert s.tasks[1].hours_per_week == pytest.approx(2 * 12 / 52 * 2)  # twice a month, 2 hours each
+    assert [x.name for x in s.systems] == ["ERP", "Excel", "WhatsApp", "Priority"]
+    assert s.systems[0].manual_copy and s.systems[2].channel_detail == "אישורי ספקים"
+    text = survey.to_text(s)
+    assert "עדכון הזמנות: יומי, 90 דקות לפעם ≈ 7.5 שעות בשבוע" in text and "כדאי להעמיק במיוחד ב: עדכון הזמנות" in text
+
+
+def test_survey_asks_how_often_for_as_needed_tasks():
+    with pytest.raises(survey.SurveyError, match="פעמים בחודש"):
+        survey.parse_form(survey_form(**{"tasks-3-times": ""}))
+    with pytest.raises(survey.SurveyError):
+        survey.parse_form(FormData([("tasks-0-name", "")]))
+
+
+class RecordingLLM(DemoLLM):
+    def __init__(self):
+        self.contexts, self.synth = [], []
+
+    def interview_turn(self, context, history):
+        self.contexts.append(context)
+        return super().interview_turn(context, history)
+
+    def synthesize(self, context, transcript, logs_text=""):
+        self.synth.append((context, transcript, logs_text))
+        return super().synthesize(context, transcript, logs_text)
+
+
+def test_survey_flow(tmp_path):
+    llm = RecordingLLM()
+    c = TestClient(create_app(Settings(demo=True, db_path=str(tmp_path / "s.db")), llm))
+    c.post("/interviews", data={"employee_name": "דנה", "role_title": "מתאמת", "with_survey": "1"})
+    token = c.get("/").text.split('href="/i/')[1].split('"')[0]
+    assert c.get(f"/i/{token}", follow_redirects=False).headers["location"] == f"/i/{token}/survey"
+    assert "שאלון…" in c.get("/").text
+
+    form = {}
+    for k, v in survey_form().multi_items():
+        form.setdefault(k, []).append(v)
+    assert c.post(f"/i/{token}/survey", data={"tasks-0-name": "x", "tasks-0-frequency": "daily"}).status_code == 400
+    assert c.post(f"/i/{token}/survey", data=form, follow_redirects=False).status_code == 303
+    assert "תודה על השאלון" in c.get(f"/i/{token}").text and "שאלון ✓" in c.get("/").text
+
+    # the manager can build a first profile from the questionnaire alone
+    assert c.post("/interviews/1/analyze", follow_redirects=False).status_code == 303
+    assert llm.synth[-1][1] == "" and "<survey>" in llm.synth[-1][0]
+    assert "השאלון המקדים" in c.get("/interviews/1/report").text
+    assert "/interviews/1/report" in c.get("/").text
+    assert c.get(f"/api/i/{token}/messages").json()["status"] == "new"  # the interview is still open
+    assert c.post("/interviews/1/send-review").status_code == 400  # not before the interview
+
+    c.post(f"/api/i/{token}/start")
+    assert "<survey>" in llm.contexts[-1] and "עדכון הזמנות" in llm.contexts[-1]
+    assert c.post(f"/i/{token}/survey", data=form).status_code == 409  # closed once the interview started
+
+
+# ---- ERP logs ------------------------------------------------------------------------------------
+
+def test_log_summary_from_sample():
+    table = erp_log.read_table("log.csv", SAMPLE_LOG.read_bytes())
+    mapping = erp_log.guess_mapping(table.headers)
+    assert mapping == {"timestamp": None, "user": 2, "action": 3, "date": 0, "time": 1, "detail": 4}
+    assert erp_log.users(table, mapping)[0][0] == "DANAK"
+    s = erp_log.summarize(table, mapping, "DANAK", "SAP")
+    assert s.events == 881 and s.active_days == 15
+    assert {a.action for a in s.actions} == {"VA02", "VA03", "ME22N", "ME23N", "MB52", "ZREP_WEEKLY"}  # others filtered
+    assert (s.sequences[0].first, s.sequences[0].then) == ("VA03", "VA02")
+    text = erp_log.to_text(s)
+    assert "DANAK" not in text and "4500" not in text  # no user name or document numbers go to Claude
+
+
+def test_time_estimate_and_xlsx(tmp_path):
+    from datetime import datetime
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Timestamp", "User", "Transaction"])
+    # five actions 2 minutes apart, then a long break: 4 gaps of 2 min + 1 min for the last = 9 min
+    for day in range(1, 3):
+        for i in range(5):
+            ws.append([datetime(2026, 11, day, 9, 2 * i), "U1", "VA02"])
+        ws.append([datetime(2026, 11, day, 15, 0), "U2", "MB52"])
+    path = tmp_path / "log.xlsx"
+    wb.save(path)
+    table = erp_log.read_table("log.xlsx", path.read_bytes())
+    mapping = erp_log.guess_mapping(table.headers)
+    assert mapping["timestamp"] == 0 and mapping["date"] is None
+    s = erp_log.summarize(table, mapping, "U1", "ERP")
+    assert s.events == 10 and s.actions[0].hours_per_week == pytest.approx(2 * 9 / 60, abs=0.01)
+    with pytest.raises(erp_log.LogError):
+        erp_log.summarize(table, mapping, "U2", "ERP")  # too few events
+    with pytest.raises(erp_log.LogError):
+        erp_log.read_table("log.pdf", b"x")
+
+
+def test_log_compare_counts_each_action_once():
+    s = erp_log.summarize(
+        erp_log.read_table("log.csv", SAMPLE_LOG.read_bytes()),
+        {"timestamp": None, "user": 2, "action": 3, "date": 0, "time": 1, "detail": 4}, "DANAK", "SAP",
+    )
+    p = demo_profile()
+    match = LogMatch(
+        matches=[
+            TaskActions(task_name=p.tasks[0].name, actions=[ActionRef(system="SAP", action="VA02"), ActionRef(system="SAP", action="VA03")]),
+            TaskActions(task_name=p.tasks[1].name, actions=[ActionRef(system="SAP", action="VA02"), ActionRef(system="SAP", action="NOPE")]),
+        ],
+        other_activity=[], insights=["x"],
+    )
+    view = erp_log.compare(p, [s], match)
+    assert view.tasks[0].actions == ["VA02", "VA03"] and view.tasks[1].actions == []  # VA02 already used
+    assert view.tasks[0].logged == pytest.approx(7.5)
+    assert [o[1] for o in view.other] == ["ME23N", "MB52", "ME22N", "ZREP_WEEKLY"]
+
+
+def test_log_flow(client, tmp_path):
+    analyzed_interview(client)
+    r = client.post("/interviews/1/logs", data={"system": "SAP"},
+                    files={"file": ("erp.csv", SAMPLE_LOG.read_bytes(), "text/csv")})
+    assert r.status_code == 200 and "DANAK (881 שורות)" in r.text
+    stash = r.text.split('name="stash" value="')[1].split('"')[0]
+    form = {"stash": stash, "filename": "erp.csv", "system": "SAP", "date": "0", "time": "1", "user": "2",
+            "action": "3", "detail": "4", "timestamp": ""}
+    assert client.post("/interviews/1/logs/confirm", data=form).status_code == 400  # no user picked
+    client.post("/interviews/1/logs/confirm", data={**form, "log_user": "DANAK"})
+    assert not (tmp_path / "uploads" / stash).exists()  # the file is gone, only the summary stays
+    assert client.post("/interviews/1/logs/confirm", data={**form, "log_user": "DANAK"}).status_code == 400
+    page = client.get("/interviews/1/logs").text
+    assert "881" in page and "MB52" in page
+
+    client.post("/interviews/1/logs/match")
+    report = client.get("/interviews/1/report").text
+    assert "דיווח מול נתוני מערכת" in report and "פעילות במערכת שלא שויכה" in report and "MB52" in report
+    client.post("/interviews/1/logs/to-review")
+    assert "מנתוני המערכת" in client.get("/interviews/1/report").text
+
+    client.post("/interviews/1/analyze")  # a new profile version: the comparison is stale, and the log fed the analysis
+    assert "השווה מחדש" in client.get("/interviews/1/report").text
+    assert client.post("/interviews/1/logs", files={"file": ("x.pdf", b"x", "application/pdf")}).status_code == 400

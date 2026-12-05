@@ -10,7 +10,16 @@ import anthropic
 
 from . import prompts
 from .config import Settings
-from .schema import Consolidation, RoleProfile, SystemMapping, TaskMapping, TaskVariant
+from .schema import (
+    ActionRef,
+    Consolidation,
+    LogMatch,
+    RoleProfile,
+    SystemMapping,
+    TaskActions,
+    TaskMapping,
+    TaskVariant,
+)
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
@@ -33,7 +42,9 @@ class InterviewTurn:
 class LLM(Protocol):
     def interview_turn(self, context: str, history: list[dict[str, Any]]) -> InterviewTurn: ...
 
-    def synthesize(self, context: str, transcript: str) -> RoleProfile: ...
+    def synthesize(self, context: str, transcript: str, logs_text: str = "") -> RoleProfile: ...
+
+    def match_log(self, context: str, profile: RoleProfile, logs_text: str) -> LogMatch: ...
 
     def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile: ...
 
@@ -86,10 +97,14 @@ class AnthropicLLM:
         blocks = [b.to_dict() for b in response.content]
         return InterviewTurn(text=text, api_content=blocks)
 
-    def synthesize(self, context: str, transcript: str) -> RoleProfile:
+    def synthesize(self, context: str, transcript: str, logs_text: str = "") -> RoleProfile:
         return self._profile_call(
-            prompts.SYNTHESIZER_SYSTEM, prompts.synthesis_request(context, transcript), "לנתח את התמליל"
+            prompts.SYNTHESIZER_SYSTEM, prompts.synthesis_request(context, transcript, logs_text), "לנתח את התמליל"
         )
+
+    def match_log(self, context: str, profile: RoleProfile, logs_text: str) -> LogMatch:
+        request = prompts.log_match_request(context, profile.model_dump_json(indent=1), logs_text)
+        return self._profile_call(prompts.LOG_MATCH_SYSTEM, request, "לנתח את הלוג", LogMatch)
 
     def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile:
         request = prompts.revision_request(context, profile.model_dump_json(indent=1), feedback)
@@ -153,8 +168,25 @@ class DemoLLM:
             return InterviewTurn(text=DEFAULT_CLOSING, api_content=None, finished=True, finish_reason="completed")
         return InterviewTurn(text=text, api_content=[{"type": "text", "text": text}])
 
-    def synthesize(self, context: str, transcript: str) -> RoleProfile:
+    def synthesize(self, context: str, transcript: str, logs_text: str = "") -> RoleProfile:
         return demo_profile(variant=sum(map(ord, context)) % 3)
+
+    def match_log(self, context: str, profile: RoleProfile, logs_text: str) -> LogMatch:
+        # Scripted stand-in: actions whose description shares a word with a task's name belong to it.
+        rows = [line.split(" | ") for line in logs_text.splitlines() if line.count(" | ") >= 5]
+        system = logs_text.split('system="')[1].split('"')[0] if 'system="' in logs_text else "ERP"
+        matches, used = [], set()
+        for t in profile.tasks:
+            words = {w for w in t.name.split() if len(w) > 2}
+            refs = [r[0] for r in rows[1:] if r[0] not in used and words & set(r[1].split())]
+            used.update(refs)
+            if refs:
+                matches.append(TaskActions(task_name=t.name, actions=[ActionRef(system=system, action=a) for a in refs]))
+        return LogMatch(
+            matches=matches,
+            other_activity=[],
+            insights=["(הדגמה) השיוך נעשה לפי מילים משותפות בין שם המשימה לתיאור הפעולה, בלי Claude."],
+        )
 
     def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile:
         # Scripted stand-in: drop the answered questions and note the comments in the summary.

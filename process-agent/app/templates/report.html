@@ -25,6 +25,8 @@
         <strong>1. נשלח לעובד/ת</strong>
         {% if iv.status in ("in_review", "validated") %}
           <span>קישור: <button type="button" class="link-btn" data-copy="{{ review_link }}">העתק</button></span>
+        {% elif iv.status in ("new", "active") %}
+          <span class="muted">אחרי הראיון</span>
         {% else %}
           <form method="post" action="/interviews/{{ iv.id }}/send-review"><button type="submit">שלח לאימות העובד/ת</button></form>
         {% endif %}
@@ -84,6 +86,78 @@
       <div>גרסה {{ val.versions|length }}, עודכנה {{ val.latest.created_at[:10] }}</div>
     </div>
   </section>
+
+  <section class="card" id="logs">
+    <h2>דיווח מול נתוני מערכת</h2>
+    {% if not logs.logs %}
+      <p class="muted no-print">לא נקלטו לוגים. <a href="/interviews/{{ iv.id }}/logs">העלו לוג פעילות מה-ERP</a> כדי לבדוק את הזמנים שדווחו ולמצוא עבודה שלא הוזכרה.</p>
+    {% elif not logs.view %}
+      <p class="muted">נקלטו {{ logs.logs|length }} לוגים.</p>
+      <form method="post" action="/interviews/{{ iv.id }}/logs/match" class="busy-form no-print"><button type="submit" class="primary">השווה לאפיון עם Claude</button></form>
+    {% else %}
+      {% if logs.stale %}
+      <div class="notice warn no-print">האפיון השתנה מאז ההשוואה.
+        <form method="post" action="/interviews/{{ iv.id }}/logs/match" class="busy-form inline-form"><button type="submit">השווה מחדש</button></form></div>
+      {% endif %}
+      <p class="muted">זמן במערכת הוא רק חלק מזמן המשימה (שיחות, מיילים ועבודה מחוץ למערכת לא נרשמים), לכן לרוב הוא נמוך מהדיווח. כשהמערכת מראה הרבה יותר זמן מהדיווח, כנראה שהזמן הוערך בחסר.</p>
+      <div class="table-wrap">
+      <table class="compare">
+        <thead><tr><th>משימה</th><th class="num">דווח (ש'/שבוע)</th><th class="num">במערכת (הערכה)</th><th>פעולות בלוג</th></tr></thead>
+        <tbody>
+        {% for row in logs.view.tasks %}
+          <tr class="{{ 'gap' if row.more_in_log }}">
+            <td>{{ row.task }}{% if row.more_in_log %} <span class="chip gap-chip">יותר במערכת</span>{% endif %}</td>
+            <td class="num">{{ "%.1f"|format(row.reported) }}</td>
+            <td class="num">{{ "%.1f"|format(row.logged) if row.actions else "—" }}</td>
+            <td>{{ row.actions|join(", ") or "—" }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      {% if logs.view.other %}
+      <h3>פעילות במערכת שלא שויכה לאף משימה</h3>
+      <ul>{% for sys, action, h, note in logs.view.other %}<li><strong>{{ action }}</strong> ({{ sys }}, {{ "%.1f"|format(h) }} ש'/שבוע){% if note %} – {{ note }}{% endif %}</li>{% endfor %}</ul>
+      {% endif %}
+      {% if logs.view.insights %}
+      <h3>ממצאים</h3>
+      <ul>{% for x in logs.view.insights %}<li>{{ x }}</li>{% endfor %}</ul>
+      <form method="post" action="/interviews/{{ iv.id }}/logs/to-review" class="no-print toolbar">
+        <button type="submit">הוסף את הממצאים להערות האימות</button>
+        <span class="muted">ואז "שלב באפיון עם Claude" יעדכן את האפיון לפיהם.</span>
+      </form>
+      {% endif %}
+      <p class="muted no-print"><a href="/interviews/{{ iv.id }}/logs">ללוגים ({{ logs.logs|length }})</a> · הושווה {{ logs.matched_at[:10] }}</p>
+    {% endif %}
+  </section>
+
+  {% if answers %}
+  <section class="card no-print">
+    <details>
+      <summary><h2 class="inline">השאלון המקדים</h2> <span class="muted">({{ answers.tasks|length }} משימות, {{ "%.1f"|format(answers.total_hours) }} ש'/שבוע לפי הדיווח)</span></summary>
+      {% if answers.purpose %}<p><strong>מטרת התפקיד בעיני העובד/ת:</strong> {{ answers.purpose }}</p>{% endif %}
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>משימה</th><th>תדירות</th><th class="num">דקות לפעם</th><th class="num">ש'/שבוע</th><th>מערכות</th><th class="num">תסכול</th><th>חוזרת על עצמה</th></tr></thead>
+        <tbody>
+        {% for t in answers.tasks|sort(attribute="hours_per_week", reverse=True) %}
+          <tr><td>{{ t.name }}</td><td>{{ FREQUENCY[t.frequency] }}{% if t.times_per_month %} ({{ "%g"|format(t.times_per_month) }} בחודש){% endif %}</td>
+              <td class="num">{{ "%g"|format(t.minutes) }}</td><td class="num">{{ "%.1f"|format(t.hours_per_week) }}</td>
+              <td>{{ t.systems|join(", ") or "—" }}</td><td class="num">{{ t.frustration }}/5</td><td>{{ REPETITIVE_LABEL[t.repetitive] }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      <ul>
+        {% for sy in answers.systems %}{% if sy.manual_copy or sy.channel_detail %}
+          <li><strong>{{ sy.name }}:</strong> {% if sy.manual_copy %}העתקה ידנית{% if sy.copy_detail %} – {{ sy.copy_detail }}{% endif %}{% endif %}{% if sy.manual_copy and sy.channel_detail %}; {% endif %}{{ sy.channel_detail }}</li>
+        {% endif %}{% endfor %}
+        {% if answers.time_waster %}<li><strong>מה מבזבז זמן:</strong> {{ answers.time_waster }}</li>{% endif %}
+        {% if answers.magic_wand %}<li><strong>מה היה/הייתה משנה:</strong> {{ answers.magic_wand }}</li>{% endif %}
+      </ul>
+    </details>
+  </section>
+  {% endif %}
 
   <section class="card no-print">
     <details>

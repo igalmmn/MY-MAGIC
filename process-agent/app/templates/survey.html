@@ -1,0 +1,199 @@
+{% extends "base.html" %}
+{% block title %}שאלון מקדים: {{ iv.role_title }}{% endblock %}
+{% block content %}
+<main class="page survey">
+  <header class="page-head">
+    <h1>שלום{% if iv.employee_name %} {{ iv.employee_name }}{% endif %}, לפני הראיון</h1>
+    <p>כמה שאלות קצרות על העבודה שלך (כ-5 דקות). ככה הראיון יהיה קצר יותר ויתמקד במה שחשוב. זו לא הערכת ביצועים – הערכות בערך מספיקות.</p>
+    <ol class="steps" aria-label="שלבים">
+      <li data-step-dot="1" class="current">המשימות שלך</li>
+      <li data-step-dot="2">פרטים</li>
+      <li data-step-dot="3">לסיום</li>
+    </ol>
+  </header>
+
+  <div id="error" class="notice error" hidden></div>
+
+  <form id="survey-form" method="post" action="/i/{{ iv.token }}/survey">
+    <section class="card" data-step="1">
+      <label class="block">במשפט אחד: בשביל מה קיים התפקיד שלך?
+        <input name="purpose" maxlength="300" placeholder="למשל: שההזמנות של הלקוחות יסופקו בזמן">
+      </label>
+
+      <h2>משימות שחוזרות על עצמן</h2>
+      <p class="muted">כל דבר שאת/ה עושה באופן קבוע, גם אם רק פעם בחודש או ברבעון. לפעמים זה עוזר לחשוב על שבוע רגיל מההתחלה.</p>
+      <div id="tasks" class="survey-tasks"></div>
+      <button type="button" id="add-task">+ עוד משימה</button>
+
+      <h2>באילו מערכות וכלים את/ה עובד/ת?</h2>
+      <div class="chips">
+        {% for s in SYSTEM_CHOICES %}
+          <label class="chip-check"><input type="checkbox" name="systems" value="{{ s }}"> {{ s }}</label>
+        {% endfor %}
+      </div>
+      <label class="block">אחר (מופרד בפסיקים)<input name="systems_other" placeholder="למשל: Priority, פורטל ספקים"></label>
+      <div class="step-actions"><button type="button" class="primary" data-next="2">המשך</button></div>
+    </section>
+
+    <section class="card" data-step="2" hidden>
+      <h2>על כל משימה</h2>
+      <div id="task-details"></div>
+      <h2>על כל מערכת</h2>
+      <div id="system-details"></div>
+      <div class="step-actions">
+        <button type="button" data-next="1">חזרה</button>
+        <button type="button" class="primary" data-next="3">המשך</button>
+      </div>
+    </section>
+
+    <section class="card" data-step="3" hidden>
+      <label class="block">מה הכי מבזבז לך זמן בעבודה היום?<textarea name="time_waster" rows="3"></textarea></label>
+      <label class="block">אם היה לך שרביט קסמים – מה היית משנה?<textarea name="magic_wand" rows="3"></textarea></label>
+      <div class="step-actions">
+        <button type="button" data-next="2">חזרה</button>
+        <button type="submit" class="primary">שלח והמשך לראיון</button>
+      </div>
+    </section>
+  </form>
+</main>
+
+<template id="tpl-task">
+  <div class="survey-task" data-task="__N__">
+    <input name="tasks-__N__-name" placeholder="שם המשימה, למשל: עדכון הזמנות" aria-label="שם המשימה">
+    <select name="tasks-__N__-frequency" aria-label="תדירות">
+      <option value="daily">כל יום</option>
+      <option value="weekly">כל שבוע</option>
+      <option value="monthly">כל חודש</option>
+      <option value="quarterly">כל רבעון</option>
+      <option value="yearly">פעם בשנה</option>
+      <option value="ad_hoc">לפי צורך</option>
+    </select>
+    <input name="tasks-__N__-times" type="number" min="0" step="any" placeholder="פעמים בחודש" aria-label="כמה פעמים בחודש" class="times" hidden>
+    <input name="tasks-__N__-minutes" type="number" min="0" step="any" placeholder="דקות לפעם" aria-label="כמה דקות כל פעם">
+    <button type="button" class="link-btn remove" data-remove-task aria-label="הסר משימה">✕</button>
+  </div>
+</template>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+  const CHANNELS = {{ CHANNELS|tojson }};
+  const REPETITIVE = {{ REPETITIVE|tojson }};
+  const form = document.getElementById("survey-form");
+  const tasks = document.getElementById("tasks");
+  const tpl = document.getElementById("tpl-task").innerHTML;
+  let next = 0;
+  const esc = s => s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  function addTask() {
+    tasks.insertAdjacentHTML("beforeend", tpl.replaceAll("__N__", next++));
+  }
+  for (let i = 0; i < 3; i++) addTask();
+  document.getElementById("add-task").addEventListener("click", () => {
+    addTask();
+    tasks.lastElementChild.querySelector("input").focus();
+  });
+  tasks.addEventListener("click", e => {
+    if (e.target.matches("[data-remove-task]")) e.target.closest(".survey-task").remove();
+  });
+  // "As needed" has no fixed rhythm, so ask how often it happens.
+  tasks.addEventListener("change", e => {
+    if (!e.target.name.endsWith("-frequency")) return;
+    const times = e.target.closest(".survey-task").querySelector(".times");
+    times.hidden = e.target.value !== "ad_hoc";
+    times.required = !times.hidden;
+  });
+
+  const filledTasks = () => [...tasks.querySelectorAll(".survey-task")]
+    .map(row => ({ n: row.dataset.task, name: row.querySelector("input").value.trim(), row }))
+    .filter(t => t.name);
+
+  function chosenSystems() { // same order as the server builds it
+    const picked = [...form.querySelectorAll('input[name="systems"]:checked')].map(c => c.value);
+    const other = form.elements.systems_other.value.split(",").map(s => s.trim()).filter(Boolean);
+    return [...new Set([...picked, ...other])];
+  }
+
+  function radios(name, options, checked) {
+    return Object.entries(options).map(([value, label]) =>
+      `<label class="chip-check"><input type="radio" name="${name}" value="${value}" ${value === checked ? "checked" : ""}> ${esc(label)}</label>`
+    ).join("");
+  }
+
+  // Step 2 is built from step 1: a card per task and per system, with only the questions that apply.
+  function buildDetails() {
+    const systems = chosenSystems();
+    const keep = new FormData(form); // answers already given in step 2, if the employee went back
+    document.getElementById("task-details").innerHTML = filledTasks().map(t => `
+      <fieldset class="item-card">
+        <legend>${esc(t.name)}</legend>
+        ${systems.length ? `<p class="q">באילו מערכות?</p><div class="chips">${systems.map(s =>
+          `<label class="chip-check"><input type="checkbox" name="tasks-${t.n}-systems" value="${esc(s)}" ${keep.getAll(`tasks-${t.n}-systems`).includes(s) ? "checked" : ""}> ${esc(s)}</label>`).join("")}</div>` : ""}
+        <p class="q">כמה היא מתסכלת? (1 = בכלל לא, 5 = מאוד)</p>
+        <div class="chips">${radios(`tasks-${t.n}-frustration`, { 1: "1", 2: "2", 3: "3", 4: "4", 5: "5" }, keep.get(`tasks-${t.n}-frustration`) || "3")}</div>
+        <p class="q">היא נעשית בכל פעם באותה דרך?</p>
+        <div class="chips">${radios(`tasks-${t.n}-repetitive`, REPETITIVE, keep.get(`tasks-${t.n}-repetitive`) || "mostly")}</div>
+      </fieldset>`).join("");
+
+    document.getElementById("system-details").innerHTML = systems.map((s, k) => `
+      <fieldset class="item-card">
+        <legend>${esc(s)}</legend>
+        <p class="q">יוצא לך להעתיק או להקליד נתונים ידנית אל ${esc(s)} או ממנו?</p>
+        <div class="chips">${radios(`sys-${k}-copy`, { yes: "כן", no: "לא" }, keep.get(`sys-${k}-copy`) || "no")}</div>
+        <label class="block follow" ${keep.get(`sys-${k}-copy`) === "yes" ? "" : "hidden"}>מה מעתיקים, ומאיפה לאן?
+          <input name="sys-${k}-copy_detail" value="${esc(keep.get(`sys-${k}-copy_detail`) || "")}" placeholder="למשל: תאריכי אספקה מהמייל ל-ERP"></label>
+        ${CHANNELS.includes(s) ? `<label class="block">מה עובר דרך ${esc(s)} בעבודה שלך?
+          <input name="sys-${k}-channel" value="${esc(keep.get(`sys-${k}-channel`) || "")}" placeholder="למשל: אישורים מספקים"></label>` : ""}
+      </fieldset>`).join("") || '<p class="muted">לא נבחרו מערכות.</p>';
+  }
+  // The follow-up question appears only after a "yes".
+  form.addEventListener("change", e => {
+    const m = e.target.name.match(/^sys-(\d+)-copy$/);
+    if (m) e.target.closest("fieldset").querySelector(".follow").hidden = e.target.value !== "yes";
+  });
+
+  function check(step) {
+    if (step !== 1) return "";
+    const filled = filledTasks();
+    if (!filled.length) return "כתוב/כתבי לפחות משימה אחת.";
+    for (const t of filled) {
+      if (!t.row.querySelector('[name$="-minutes"]').value) return `כמה דקות לוקחת "${t.name}" בכל פעם? הערכה מספיקה.`;
+      const times = t.row.querySelector(".times");
+      if (!times.hidden && !times.value) return `בערך כמה פעמים בחודש קורה "${t.name}"?`;
+    }
+    return "";
+  }
+
+  const error = document.getElementById("error");
+  function show(step) {
+    document.querySelectorAll("[data-step]").forEach(s => (s.hidden = s.dataset.step !== String(step)));
+    document.querySelectorAll("[data-step-dot]").forEach(d => d.classList.toggle("current", d.dataset.stepDot === String(step)));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  form.addEventListener("click", e => {
+    const to = e.target.dataset.next;
+    if (!to) return;
+    const current = Number(e.target.closest("[data-step]").dataset.step);
+    const problem = Number(to) > current ? check(current) : "";
+    error.textContent = problem;
+    error.hidden = !problem;
+    if (problem) return;
+    if (current === 1) buildDetails();
+    show(to);
+  });
+
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    const res = await fetch(form.action, { method: "POST", body: new FormData(form) });
+    if (res.redirected || res.ok) { window.location = res.url; return; }
+    const data = await res.json().catch(() => ({}));
+    error.textContent = data.detail || "משהו השתבש. נסו שוב.";
+    error.hidden = false;
+    button.disabled = false;
+  });
+})();
+</script>
+{% endblock %}

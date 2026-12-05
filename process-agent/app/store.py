@@ -9,7 +9,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .schema import Consolidation, RoleProfile
+from .schema import Consolidation, LogMatch, RoleProfile
+from .erp_log import LogSummary
+from .survey import Survey
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS interviews (
@@ -54,6 +56,25 @@ CREATE TABLE IF NOT EXISTS approvals (
     role TEXT NOT NULL,              -- employee | manager
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS surveys (     -- the questionnaire before the interview
+    interview_id INTEGER PRIMARY KEY REFERENCES interviews(id),
+    answers_json TEXT NOT NULL,
+    submitted_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS system_logs (  -- activity logs from the ERP and other systems; only a summary is kept
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    interview_id INTEGER NOT NULL REFERENCES interviews(id),
+    filename TEXT NOT NULL,
+    summary_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS log_matches (  -- which logged actions belong to which task of a profile version
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    interview_id INTEGER NOT NULL REFERENCES interviews(id),
+    profile_id INTEGER NOT NULL REFERENCES profiles(id),
+    match_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS roles (       -- a role consolidated from several interviews
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
@@ -79,6 +100,7 @@ MIGRATIONS = [
     ("profiles", "author", "TEXT NOT NULL DEFAULT 'ai'"),  # ai | employee | manager
     ("profiles", "note", "TEXT NOT NULL DEFAULT ''"),
     ("messages", "via", "TEXT NOT NULL DEFAULT 'text'"),  # text | voice (transcribed from speech)
+    ("interviews", "survey", "INTEGER NOT NULL DEFAULT 0"),  # 1 = questionnaire before the interview
 ]
 
 
@@ -97,6 +119,7 @@ class Interview:
     status: str
     created_at: str
     completed_at: str | None
+    survey: int = 0
 
 
 @dataclass
@@ -134,12 +157,14 @@ class Store:
             return cur.lastrowid
 
     # interviews
-    def create_interview(self, employee_name: str, role_title: str, department: str, notes: str) -> Interview:
+    def create_interview(
+        self, employee_name: str, role_title: str, department: str, notes: str, survey: bool = False
+    ) -> Interview:
         token = secrets.token_urlsafe(16)
         new_id = self._write(
-            "INSERT INTO interviews (token, employee_name, role_title, department, notes, status, created_at)"
-            " VALUES (?, ?, ?, ?, ?, 'new', ?)",
-            (token, employee_name.strip(), role_title.strip(), department.strip(), notes.strip(), _now()),
+            "INSERT INTO interviews (token, employee_name, role_title, department, notes, status, created_at, survey)"
+            " VALUES (?, ?, ?, ?, ?, 'new', ?, ?)",
+            (token, employee_name.strip(), role_title.strip(), department.strip(), notes.strip(), _now(), int(survey)),
         )
         return self.get_interview(new_id)
 
@@ -268,6 +293,55 @@ class Store:
             (interview_id, role),
         )
         return Approval(**dict(row)) if row else None
+
+    # the questionnaire
+    def save_survey(self, interview_id: int, survey: Survey) -> None:
+        self._write(
+            "INSERT OR REPLACE INTO surveys (interview_id, answers_json, submitted_at) VALUES (?, ?, ?)",
+            (interview_id, survey.model_dump_json(), _now()),
+        )
+
+    def get_survey(self, interview_id: int) -> Survey | None:
+        row = self._one("SELECT answers_json FROM surveys WHERE interview_id = ?", (interview_id,))
+        return Survey.model_validate_json(row["answers_json"]) if row else None
+
+    def profiled_ids(self) -> set[int]:
+        with self._lock:
+            return {r[0] for r in self._db.execute("SELECT DISTINCT interview_id FROM profiles")}
+
+    def surveyed_ids(self) -> set[int]:
+        with self._lock:
+            return {r[0] for r in self._db.execute("SELECT interview_id FROM surveys")}
+
+    # system logs and their match to a profile
+    def add_log(self, interview_id: int, filename: str, summary: LogSummary) -> int:
+        return self._write(
+            "INSERT INTO system_logs (interview_id, filename, summary_json, created_at) VALUES (?, ?, ?, ?)",
+            (interview_id, filename, summary.model_dump_json(), _now()),
+        )
+
+    def logs(self, interview_id: int) -> list[tuple[int, str, LogSummary]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, filename, summary_json FROM system_logs WHERE interview_id = ? ORDER BY id", (interview_id,)
+            ).fetchall()
+        return [(r["id"], r["filename"], LogSummary.model_validate_json(r["summary_json"])) for r in rows]
+
+    def delete_log(self, interview_id: int, log_id: int) -> None:
+        self._write("DELETE FROM system_logs WHERE interview_id = ? AND id = ?", (interview_id, log_id))
+
+    def save_log_match(self, interview_id: int, profile_id: int, match: LogMatch) -> None:
+        self._write(
+            "INSERT INTO log_matches (interview_id, profile_id, match_json, created_at) VALUES (?, ?, ?, ?)",
+            (interview_id, profile_id, match.model_dump_json(), _now()),
+        )
+
+    def latest_log_match(self, interview_id: int) -> tuple[int, LogMatch, str] | None:
+        row = self._one(
+            "SELECT profile_id, match_json, created_at FROM log_matches WHERE interview_id = ? ORDER BY id DESC LIMIT 1",
+            (interview_id,),
+        )
+        return (row["profile_id"], LogMatch.model_validate_json(row["match_json"]), row["created_at"]) if row else None
 
     # roles consolidated from several interviews
     def create_role(self, title: str, department: str, interview_ids: list[int]) -> int:

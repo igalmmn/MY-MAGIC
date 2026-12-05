@@ -116,3 +116,31 @@ class Consolidation(BaseModel):
     differences: List[PracticeDifference] = Field(
         description="Meaningful differences in how the employees do the same work; the basis for a standard"
     )
+
+
+# ---- system logs (ERP etc.) matched to the tasks of a profile ----------------------------------
+
+class ActionRef(BaseModel):
+    system: str = Field(description="The system's name exactly as in the log summary")
+    action: str = Field(description="The action exactly as in the log summary")
+
+
+class TaskActions(BaseModel):
+    task_name: str = Field(description="Name of a task, exactly as in the profile")
+    actions: List[ActionRef] = Field(description="Logged actions that are part of this task")
+
+
+class ActivityNote(BaseModel):
+    system: str
+    action: str = Field(description="A logged action that belongs to no task of the profile, exactly as in the summary")
+    description: str = Field(description="What this activity probably is, and which task it may be missing from")
+
+
+class LogMatch(BaseModel):
+    matches: List[TaskActions] = Field(description="One entry per task that has logged actions")
+    other_activity: List[ActivityNote] = Field(
+        description="Significant logged actions that match no task: work the interview may have missed"
+    )
+    insights: List[str] = Field(
+        description="Findings from comparing the log with the profile, each a short Hebrew sentence for a manager"
+    )

@@ -15,6 +15,7 @@
       <label class="wide">רקע לסוכן (לא חובה)
         <textarea name="notes" rows="2" placeholder="מערכות ידועות, תחומי אחריות, מה חשוב לבדוק"></textarea>
       </label>
+      <label class="check wide"><input type="checkbox" name="with_survey" value="1" checked> שאלון מקדים לפני הראיון (כ-5 דקות: משימות, זמנים ומערכות, כדי שהראיון יתמקד בהעמקה)</label>
       <button type="submit" class="primary">צור ראיון</button>
     </form>
   </section>
@@ -55,19 +56,22 @@
           <td>{{ iv.employee_name or "—" }}</td>
           <td>{{ iv.role_title }}</td>
           <td>{{ iv.department or "—" }}</td>
-          <td><span class="status status-{{ iv.status }}">{{ STATUS[iv.status] }}</span></td>
+          <td><span class="status status-{{ iv.status }}">{{ STATUS[iv.status] }}</span>
+            {% if iv.id in surveyed %}<span class="chip" title="העובד/ת מילא/ה את השאלון המקדים">שאלון ✓</span>
+            {% elif iv.survey and iv.status == "new" %}<span class="chip muted" title="ממתין לשאלון המקדים">שאלון…</span>{% endif %}</td>
           <td>
             {% set link = request.base_url ~ "i/" ~ iv.token %}
             <button type="button" class="link-btn" data-copy="{{ link }}">העתק קישור</button>
             <a href="/i/{{ iv.token }}" target="_blank">פתח</a>
           </td>
           <td class="actions">
-            {% if iv.status in ("active", "completed", "analyzed") %}
+            {% if iv.status in ("active", "completed", "analyzed") or (iv.status == "new" and iv.id in surveyed) %}
             <form method="post" action="/interviews/{{ iv.id }}/analyze" class="analyze-form">
-              <button type="submit">{{ "נתח מחדש" if iv.status == "analyzed" else "נתח והפק דוח" }}</button>
+              <button type="submit">{{ "נתח מחדש" if iv.id in profiled else "נתח והפק דוח" }}</button>
             </form>
             {% endif %}
-            {% if iv.status in ("analyzed", "in_review", "validated") %}<a href="/interviews/{{ iv.id }}/report">דוח</a>{% endif %}
+            {% if iv.id in profiled %}<a href="/interviews/{{ iv.id }}/report">דוח</a>{% endif %}
+            <a href="/interviews/{{ iv.id }}/logs" title="לוג פעילות מה-ERP">נתוני מערכת</a>
           </td>
         </tr>
       {% endfor %}

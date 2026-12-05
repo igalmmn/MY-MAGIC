@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block title %}נתוני מערכת: {{ iv.role_title }}{% endblock %}
+{% block content %}
+<main class="page">
+  <header class="page-head">
+    <p class="muted"><a href="/">← ללוח הבקרה</a>{% if has_profile %} · <a href="/interviews/{{ iv.id }}/report">לדוח</a>{% endif %}</p>
+    <h1>נתוני מערכת: {{ iv.role_title }}{% if iv.employee_name %} · {{ iv.employee_name }}{% endif %}</h1>
+    <p class="muted">לוג פעילות מה-ERP (או ממערכת אחרת) מראה מה העובד/ת עשה/תה בפועל, ובאיזו תדירות. משווים אותו לאפיון כדי לבדוק את הזמנים שדווחו ולמצוא עבודה שלא הוזכרה בראיון.</p>
+  </header>
+
+  {% if step == "map" %}
+  <form method="post" action="/interviews/{{ iv.id }}/logs/confirm" class="card">
+    <h2>בדיקת העמודות: {{ filename }}</h2>
+    <p class="muted">{{ table.rows|length }} שורות. זיהיתי את העמודות לפי הכותרות – בדקו ותקנו אם צריך.</p>
+    <input type="hidden" name="stash" value="{{ stash }}">
+    <input type="hidden" name="filename" value="{{ filename }}">
+    <div class="fields-3">
+      <label>שם המערכת<input name="system" value="{{ system }}" required></label>
+      {% for role, label in ROLES.items() %}
+        <label>{{ label }}
+          <select name="{{ role }}">
+            <option value="">—</option>
+            {% for h in table.headers %}<option value="{{ loop.index0 }}" {{ "selected" if mapping[role] == loop.index0 }}>{{ h }}</option>{% endfor %}
+          </select>
+        </label>
+      {% endfor %}
+    </div>
+    {% if users %}
+    <label class="block">המשתמש של העובד/ת במערכת
+      <select name="log_user" required>
+        <option value="">בחרו…</option>
+        {% for u, n in users %}<option value="{{ u }}">{{ u }} ({{ n }} שורות)</option>{% endfor %}
+      </select>
+    </label>
+    <p class="muted">רק השורות של המשתמש הזה ייכנסו לסיכום. הקובץ עצמו נמחק אחרי הסיכום, ולא נשמרים מספרי מסמכים.</p>
+    {% else %}
+    <p class="muted">לא נמצאה עמודת משתמש: כל השורות ייחשבו כפעילות של העובד/ת. אם יש עמודה כזו, בחרו אותה למעלה והעלו שוב.</p>
+    {% endif %}
+    <h3>תצוגה מקדימה</h3>
+    <div class="table-wrap">
+      <table class="preview">
+        <thead><tr>{% for h in table.headers %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+        <tbody>{% for r in preview %}<tr>{% for c in r %}<td>{{ c if c is not none else "" }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+      </table>
+    </div>
+    <div class="toolbar"><button type="submit" class="primary">סכם את הלוג</button><a href="/interviews/{{ iv.id }}/logs">ביטול</a></div>
+  </form>
+
+  {% else %}
+  {% if logs %}
+  <section class="card">
+    <h2>לוגים שנקלטו</h2>
+    {% for log_id, filename, s in logs %}
+    <div class="log-card">
+      <div class="log-head">
+        <strong>{{ s.system }}</strong>
+        <span class="muted">{{ filename }} · משתמש {{ s.user or "—" }} · {{ s.start }} עד {{ s.end }} ({{ s.weeks }} שבועות)</span>
+        <form method="post" action="/interviews/{{ iv.id }}/logs/{{ log_id }}/delete" onsubmit="return confirm('למחוק את הלוג?')"><button class="link-btn remove">מחק</button></form>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><span class="kpi-num">{{ s.events }}</span><span>אירועים</span></div>
+        <div class="kpi"><span class="kpi-num">{{ s.active_days }}</span><span>ימים פעילים</span></div>
+        <div class="kpi"><span class="kpi-num">{{ "%.1f"|format(s.hours_per_week) }}</span><span>שעות בשבוע במערכת (הערכה)</span></div>
+        <div class="kpi"><span class="kpi-num">{{ s.actions|length }}</span><span>סוגי פעולות</span></div>
+      </div>
+      {% set top = s.by_hour|max %}
+      <div class="hours-chart" aria-label="פעילות לפי שעה ביום">
+        {% for n in s.by_hour[6:20] %}<div class="hour" title="{{ loop.index0 + 6 }}:00 – {{ n }} אירועים"><div class="hour-bar" style="height: {{ (100 * n / top)|round(0) if top else 0 }}%"></div><span>{{ loop.index0 + 6 }}</span></div>{% endfor %}
+      </div>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>פעולה</th><th>תיאור</th><th class="num">בשבוע</th><th class="num">שעות/שבוע (הערכה)</th><th class="num">ימים</th><th class="num">שעת שיא</th></tr></thead>
+        <tbody>
+        {% for a in s.actions %}
+          <tr><td><strong>{{ a.action }}</strong></td><td>{{ a.detail }}</td><td class="num">{{ "%g"|format(a.events_per_week) }}</td>
+              <td class="num">{{ "%.1f"|format(a.hours_per_week) }}</td><td class="num">{{ a.active_days }}</td><td class="num">{{ a.peak_hour }}:00</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      {% if s.sequences %}
+      <p class="muted"><strong>רצפים חוזרים:</strong> {% for q in s.sequences %}{{ q.first }} ← {{ q.then }} ({{ q.count }}){{ " · " if not loop.last }}{% endfor %}</p>
+      {% endif %}
+    </div>
+    {% endfor %}
+    {% if has_profile %}
+    <form method="post" action="/interviews/{{ iv.id }}/logs/match" class="busy-form toolbar">
+      <button type="submit" class="primary">השווה לאפיון עם Claude</button>
+      <span class="muted">Claude ישייך את הפעולות למשימות, והדוח יראה דיווח מול מערכת.</span>
+    </form>
+    {% else %}
+    <p class="muted">הלוג ייכנס לניתוח כשתלחצו "נתח והפק דוח" בלוח הבקרה.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <form method="post" action="/interviews/{{ iv.id }}/logs" enctype="multipart/form-data" class="card">
+    <h2>העלאת לוג</h2>
+    <p class="muted">ייצוא מהמערכת ל-Excel או CSV, עם שורה לכל פעולה: תאריך ושעה, משתמש, ופעולה (טרנזקציה, מסך או תוכנית). כדאי טווח של 2–4 שבועות רגילים.</p>
+    <div class="fields-3">
+      <label>שם המערכת<input name="system" value="ERP" required></label>
+      <label class="span-2">קובץ<input type="file" name="file" accept=".xlsx,.xlsm,.csv,.txt,.tsv" required></label>
+    </div>
+    <button type="submit" class="primary">העלה</button>
+  </form>
+  {% endif %}
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.querySelectorAll(".busy-form").forEach(f => f.addEventListener("submit", () => {
+    const b = f.querySelector("button");
+    b.disabled = true;
+    b.textContent = "משווה… (עד דקה)";
+  }));
+</script>
+{% endblock %}
