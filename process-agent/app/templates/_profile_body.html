@@ -1,0 +1,134 @@
+{# Profile sections shared by the interview report and the consolidated role report. Needs v (ReportView). #}
+{% set p = v.profile %}
+<section class="card">
+  <h2>תקציר</h2>
+  <p class="lead">{{ p.summary }}</p>
+  <div class="kpis">
+    <div class="kpi"><span class="kpi-num">{{ "%.1f"|format(v.total_hours) }}</span><span>{{ hours_label or "שעות בשבוע שדווחו" }}</span></div>
+    <div class="kpi"><span class="kpi-num">{{ p.tasks|length }}</span><span>משימות</span></div>
+    <div class="kpi"><span class="kpi-num">{{ "%.0f"|format(v.top_share) }}%</span><span>מהזמן ב-3 המשימות הגדולות</span></div>
+    <div class="kpi accent"><span class="kpi-num">{{ "%.1f"|format(v.hours_saved) }}</span><span>שעות בשבוע שאפשר לחסוך (הערכה)</span></div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>מטרת התפקיד ותחומי אחריות</h2>
+  <p>{{ p.purpose }}</p>
+  <ul>{% for r in p.responsibilities %}<li>{{ r }}</li>{% endfor %}</ul>
+</section>
+
+<section class="card">
+  <h2>לאן הולך הזמן</h2>
+  <p class="muted">המשימות ממוינות לפי שעות בשבוע. לחיצה על משימה פותחת את הפירוט.</p>
+  <div class="table-wrap">
+  <table class="tasks">
+    <thead><tr><th>משימה</th><th>תדירות</th><th>שעות/שבוע</th><th>% מהזמן</th><th>מערכות</th><th>ביטחון</th></tr></thead>
+    <tbody>
+    {% for row in v.task_rows %}{% set t = row.task %}
+      <tr>
+        <td>
+          <details>
+            <summary>{{ t.name }}</summary>
+            <div class="task-detail">
+              <p>{{ t.description }}</p>
+              <p><strong>טריגר:</strong> {{ t.trigger }}</p>
+              {% if t.inputs %}<p><strong>קלט:</strong> {{ t.inputs|join(", ") }}</p>{% endif %}
+              {% if t.steps %}<p><strong>צעדים:</strong></p><ol>{% for s in t.steps %}<li>{{ s }}</li>{% endfor %}</ol>{% endif %}
+              {% if t.outputs %}<p><strong>תוצר:</strong> {{ t.outputs|join(", ") }}{% if t.recipients %} ← {{ t.recipients|join(", ") }}{% endif %}</p>{% endif %}
+              {% if t.exceptions %}<p><strong>חריגים:</strong></p><ul>{% for x in t.exceptions %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+              {% if t.workarounds %}<p><strong>מעקפים:</strong> {{ t.workarounds|join(", ") }}</p>{% endif %}
+              {% if t.pain_points %}<p><strong>נקודות כאב:</strong> {{ t.pain_points|join(", ") }}</p>{% endif %}
+              <p class="evidence">"{{ t.evidence }}"</p>
+            </div>
+          </details>
+        </td>
+        <td>{{ FREQUENCY[t.frequency] }}{% if t.time_per_occurrence_minutes %}<br><span class="muted">{{ "%.0f"|format(t.time_per_occurrence_minutes) }} דק' לפעם</span>{% endif %}</td>
+        <td class="num">{{ "%.1f"|format(t.hours_per_week) }}</td>
+        <td class="bar-cell"><div class="bar" style="width: {{ '%.0f'|format(row.share) }}%"></div><span>{{ "%.0f"|format(row.share) }}%</span></td>
+        <td>{{ t.systems|join(", ") }}</td>
+        <td><span class="conf conf-{{ t.confidence }}">{{ CONFIDENCE[t.confidence] }}</span></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card">
+  <h2>מערכות וכלים</h2>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>מערכת</th><th>סוג</th><th>שימוש בפועל</th><th>שעות/שבוע</th><th>בעיות</th></tr></thead>
+    <tbody>
+    {% for s in p.systems %}
+      <tr>
+        <td><strong>{{ s.name }}</strong></td>
+        <td>{{ SYSTEM_TYPE[s.type] }}</td>
+        <td>{{ s.purpose }}{% if s.used_in_tasks %}<br><span class="muted">{{ s.used_in_tasks|join(" · ") }}</span>{% endif %}</td>
+        <td class="num">{{ "%.1f"|format(s.hours_per_week) if s.hours_per_week is not none else "—" }}</td>
+        <td>{{ s.issues|join(", ") or "—" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if v.manual_transfers %}
+  <h3>העתקה ידנית בין מערכות</h3>
+  <p class="muted">אלה המועמדים הכי חזקים לאוטומציה.</p>
+  <ul class="transfers">{% for sys, m in v.manual_transfers %}<li><strong>{{ sys }}:</strong> {{ m }}</li>{% endfor %}</ul>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>הזדמנויות</h2>
+  <div class="matrix" role="table" aria-label="מטריצת ערך מול מאמץ">
+    <div class="axis-y">ערך ←</div>
+    {% for value in ["high", "medium", "low"] %}
+      <div class="row-label">{{ LEVEL[value] }}</div>
+      {% for effort in ["low", "medium", "high"] %}
+        <div class="cell {% if value == 'high' and effort == 'low' %}quick-win{% endif %}">
+          {% for o in v.matrix.get((value, effort), []) %}
+            <span class="chip action-{{ o.action }}" title="{{ o.description }}">{{ o.task_name }} · {{ ACTION[o.action] }}</span>
+          {% endfor %}
+        </div>
+      {% endfor %}
+    {% endfor %}
+    <div class="corner">ערך ↑<br>מאמץ ←</div>
+    {% for effort in ["low", "medium", "high"] %}<div class="col-label">{{ LEVEL[effort] }}</div>{% endfor %}
+    <div class="axis-x">מאמץ ←</div>
+  </div>
+  <p class="muted">הפינה המודגשת: ערך גבוה ומאמץ נמוך (Quick wins).</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>משימה</th><th>פעולה</th><th>הצעה</th><th>ערך</th><th>מאמץ</th><th>חיסכון (ש'/שבוע)</th></tr></thead>
+    <tbody>
+    {% for o in p.opportunities %}
+      <tr>
+        <td>{{ o.task_name }}</td>
+        <td><span class="chip action-{{ o.action }}">{{ ACTION[o.action] }}</span></td>
+        <td>{{ o.description }}<br><span class="muted">{{ o.rationale }}</span></td>
+        <td>{{ LEVEL[o.value] }}</td>
+        <td>{{ LEVEL[o.effort] }}</td>
+        <td class="num">{{ "%.1f"|format(o.est_hours_saved_per_week) if o.est_hours_saved_per_week is not none else "—" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card two-col">
+  <div>
+    <h2>נקודות כאב</h2>
+    <ul>{% for x in p.pain_points %}<li>{{ x }}</li>{% endfor %}</ul>
+  </div>
+  <div>
+    <h2>ידע קריטי (סיכון אדם-מפתח)</h2>
+    <ul>{% for x in p.key_knowledge %}<li>{{ x }}</li>{% endfor %}</ul>
+  </div>
+</section>
+
+<section class="card">
+  <h2>ממשקים</h2>
+  <ul>{% for s in p.stakeholders %}<li><strong>{{ s.role }}:</strong> {{ s.interaction }}</li>{% endfor %}</ul>
+</section>

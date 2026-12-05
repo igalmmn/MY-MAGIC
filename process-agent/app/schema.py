@@ -82,3 +82,37 @@ class RoleProfile(BaseModel):
     open_questions: List[str] = Field(
         description="Gaps, contradictions or estimates that need validation with the employee or manager"
     )
+
+
+# ---- consolidation: several interviews of the same role -> one profile ---------------------------
+
+class TaskVariant(BaseModel):
+    employee: str = Field(description="The employee's label exactly as given, e.g. 'עובד/ת 2'")
+    task_name: str = Field(description="The task's name exactly as it appears in that employee's profile")
+
+
+class TaskMapping(BaseModel):
+    task_name: str = Field(description="Name of the task in the consolidated profile")
+    variants: List[TaskVariant] = Field(
+        description="Every source task merged into this task; empty only for a task no employee reported"
+    )
+
+
+class SystemMapping(BaseModel):
+    system_name: str = Field(description="Name of the system in the consolidated profile")
+    employees: List[str] = Field(description="Labels of the employees who use this system")
+
+
+class PracticeDifference(BaseModel):
+    topic: str = Field(description="Task or area where the employees work differently")
+    description: str = Field(description="What each employee does differently, using their labels")
+    recommendation: str = Field(description="Which practice to adopt or what to check, and why")
+
+
+class Consolidation(BaseModel):
+    profile: RoleProfile = Field(description="One profile of the role, merged from all the source profiles")
+    task_map: List[TaskMapping] = Field(description="One entry per task in the consolidated profile")
+    system_map: List[SystemMapping] = Field(description="One entry per system in the consolidated profile")
+    differences: List[PracticeDifference] = Field(
+        description="Meaningful differences in how the employees do the same work; the basis for a standard"
+    )

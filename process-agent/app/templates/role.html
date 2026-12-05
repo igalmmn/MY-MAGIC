@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% block title %}אפיון תפקיד מאוחד: {{ role.title }}{% endblock %}
+{% block content %}
+<main class="page report">
+  <header class="page-head">
+    <p class="muted"><a href="/" class="no-print">← ללוח הבקרה</a></p>
+    <h1>אפיון תפקיד מאוחד: {{ role.title }}</h1>
+    <p class="muted">
+      {% if role.department %}{{ role.department }} · {% endif %}{{ members|length }} ראיונות
+      {% if latest %} · אוחד {{ latest.created_at[:10] }}{% endif %}
+    </p>
+    {% if latest %}
+    <div class="no-print toolbar">
+      <button type="button" onclick="window.print()">הדפס / PDF</button>
+      <a href="/roles/{{ role.id }}/profile.json">הורד JSON</a>
+      {% if names %}<a href="?names=0">הסתר שמות</a>{% else %}<a href="?names=1">הצג שמות</a>{% endif %}
+    </div>
+    {% endif %}
+  </header>
+
+  {% if latest and stale %}
+  <div class="notice warn no-print">
+    אחד האפיונים השתנה מאז האיחוד, או שהשתנה הרכב הראיונות.
+    <form method="post" action="/roles/{{ role.id }}/rebuild" class="busy-form inline-form"><button type="submit" class="primary">אחד מחדש</button></form>
+  </div>
+  {% endif %}
+
+  <section class="card no-print">
+    <h2>הראיונות באיחוד</h2>
+    {% set used = {} %}
+    {% if latest %}{% for s, iv in sources %}{% set _ = used.update({s.interview_id: s.label}) %}{% endfor %}{% endif %}
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>תווית</th>{% if names %}<th>עובד/ת</th>{% endif %}<th>מחלקה</th><th>סטטוס</th><th></th></tr></thead>
+      <tbody>
+      {% for iv in members %}
+        <tr>
+          <td>{{ used.get(iv.id, "לא באיחוד הנוכחי") }}</td>
+          {% if names %}<td>{{ iv.employee_name or "—" }}</td>{% endif %}
+          <td>{{ iv.department or "—" }}</td>
+          <td><span class="status status-{{ iv.status }}">{{ STATUS[iv.status] }}</span></td>
+          <td class="actions">
+            <a href="/interviews/{{ iv.id }}/report">אפיון אישי</a>
+            <form method="post" action="/roles/{{ role.id }}/members/{{ iv.id }}/remove"
+                  onsubmit="return confirm('להוציא את הראיון מהאיחוד?')"><button type="submit" class="link-btn remove">הוצא</button></form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    <div class="toolbar">
+      {% if candidates %}
+      <form method="post" action="/roles/{{ role.id }}/members" class="actions">
+        <select name="interview_id" aria-label="ראיון לצירוף">
+          {% for iv in candidates %}<option value="{{ iv.id }}">{{ iv.role_title }}{% if names and iv.employee_name %} · {{ iv.employee_name }}{% endif %} · ראיון {{ iv.id }}</option>{% endfor %}
+        </select>
+        <button type="submit">צרף ראיון</button>
+      </form>
+      {% endif %}
+      {% if not latest %}
+      <form method="post" action="/roles/{{ role.id }}/rebuild" class="busy-form"><button type="submit" class="primary">אחד עכשיו</button></form>
+      {% endif %}
+    </div>
+  </section>
+
+  {% if view %}
+  {% set heads = [] %}
+  {% for s, iv in sources %}{% set _ = heads.append(s.label ~ ((" · " ~ iv.employee_name) if names and iv and iv.employee_name else "")) %}{% endfor %}
+  {% set n = view.labels|length %}
+
+  <section class="card">
+    <h2>השוואה בין העובדים</h2>
+    <p class="muted">ההשוואה נועדה ללמוד שיטות עבודה ולבנות סטנדרט לתפקיד, לא להעריך עובדים. השעות הן מה שכל עובד/ת דיווח/ה בראיון.</p>
+    <div class="kpis">
+      <div class="kpi"><span class="kpi-num">{{ n }}</span><span>עובדים שרואיינו</span></div>
+      <div class="kpi"><span class="kpi-num">{{ view.shared_tasks }}/{{ view.tasks|length }}</span><span>משימות שכולם מבצעים</span></div>
+      <div class="kpi"><span class="kpi-num">{{ view.tasks|selectattr("high_variation")|list|length }}</span><span>משימות עם פער גדול בזמן</span></div>
+      <div class="kpi"><span class="kpi-num">{{ "%.1f"|format(view.totals|sum / n) }}</span><span>שעות בשבוע שדווחו (ממוצע)</span></div>
+    </div>
+    <div class="table-wrap">
+    <table class="compare">
+      <thead><tr><th>משימה</th>{% for h in heads %}<th class="num">{{ h }}</th>{% endfor %}<th class="num">ממוצע לעובד/ת</th><th>מבצעים</th></tr></thead>
+      <tbody>
+      {% for row in view.tasks %}
+        <tr class="{{ 'gap' if row.high_variation }}">
+          <td>{{ row.task.name }}{% if row.high_variation %} <span class="chip gap-chip">פער גדול</span>{% endif %}</td>
+          {% for h in row.hours %}<td class="num">{{ "%.1f"|format(h) if h is not none else "—" }}</td>{% endfor %}
+          <td class="num"><strong>{{ "%.1f"|format(row.average) }}</strong></td>
+          <td>{{ row.performers }}/{{ n }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+      <tfoot><tr><th>סה"כ שעות בשבוע</th>{% for t in view.totals %}<th class="num">{{ "%.1f"|format(t) }}</th>{% endfor %}<th class="num">{{ "%.1f"|format(view.totals|sum / n) }}</th><th></th></tr></tfoot>
+    </table>
+    </div>
+    <p class="muted">"פער גדול": אצל עובד/ת אחד/ת המשימה לוקחת לפחות פי 1.5 זמן, ולפחות שעה בשבוע יותר. שם כדאי לבדוק מה עושים אחרת.</p>
+    {% if view.unmapped %}
+    <div class="notice warn">
+      משימות מהאפיונים האישיים שלא שובצו באיחוד: {% for lbl, name in view.unmapped %}{{ name }} ({{ lbl }}){{ ", " if not loop.last }}{% endfor %}.
+      כדאי לאחד מחדש או לבדוק את האפיון האישי.
+    </div>
+    {% endif %}
+  </section>
+
+  {% if view.differences %}
+  <section class="card">
+    <h2>הבדלים בדרכי העבודה</h2>
+    <p class="muted">מכאן בונים נוהל אחיד: איזו שיטה לאמץ, ומה לבדוק.</p>
+    {% for d in view.differences %}
+      <div class="difference">
+        <h3>{{ d.topic }}</h3>
+        <p>{{ d.description }}</p>
+        <p><strong>המלצה:</strong> {{ d.recommendation }}</p>
+      </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <h2>מערכות לפי עובד/ת</h2>
+    <div class="table-wrap">
+    <table class="compare">
+      <thead><tr><th>מערכת</th>{% for h in heads %}<th class="num">{{ h }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      {% for name, flags in view.systems %}
+        <tr><td>{{ name }}</td>{% for f in flags %}<td class="num">{{ "✓" if f else "—" }}</td>{% endfor %}</tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+  {% with v = view.report, hours_label = "שעות בשבוע לעובד/ת (ממוצע)" %}{% include "_profile_body.html" %}{% endwith %}
+
+  <section class="card">
+    <h2>שאלות פתוחות</h2>
+    <ul class="checklist">{% for q in view.report.profile.open_questions %}<li>☐ {{ q }}</li>{% else %}<li class="muted">אין</li>{% endfor %}</ul>
+  </section>
+  {% elif members|length < 2 %}
+  <section class="card"><p class="muted">צריך לפחות שני ראיונות מנותחים כדי לאחד.</p></section>
+  {% endif %}
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.querySelectorAll(".busy-form").forEach(f => f.addEventListener("submit", () => {
+    const b = f.querySelector("button");
+    b.disabled = true;
+    b.textContent = "מאחד… (עד כמה דקות)";
+  }));
+  let closed = [];
+  window.addEventListener("beforeprint", () => {
+    closed = [...document.querySelectorAll(".tasks details:not([open])")];
+    closed.forEach(d => (d.open = true));
+  });
+  window.addEventListener("afterprint", () => closed.forEach(d => (d.open = false)));
+</script>
+{% endblock %}

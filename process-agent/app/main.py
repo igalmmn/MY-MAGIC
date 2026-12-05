@@ -10,12 +10,13 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from . import editing, prompts, report
+from . import consolidate, editing, prompts, report
 from .config import Settings
 from .llm import LLM, LLMError, make_llm
-from .store import Interview, Store
+from .store import Interview, Role, Store
 
 REVIEW_STATUSES = ("in_review", "validated")
+PROFILE_STATUSES = ("analyzed", "in_review", "validated")  # an interview with a profile
 
 HERE = Path(__file__).parent
 MAX_MESSAGE_CHARS = 4000
@@ -88,7 +89,30 @@ def create_app(settings: Settings | None = None, llm: LLM | None = None) -> Fast
     @app.get("/", response_class=HTMLResponse, dependencies=[Depends(admin)])
     def dashboard(request: Request):
         interviews = store.list_interviews()
-        return templates.TemplateResponse(request, "dashboard.html", {"interviews": interviews})
+        roles = [(r, store.role_members(r.id)) for r in store.list_roles()]
+        return templates.TemplateResponse(
+            request,
+            "dashboard.html",
+            {
+                "interviews": interviews,
+                "roles": roles,
+                "suggestions": role_suggestions(interviews, roles),
+                "PROFILE_STATUSES": PROFILE_STATUSES,
+            },
+        )
+
+    def role_suggestions(interviews: list[Interview], roles) -> list[tuple[str, list[Interview]]]:
+        """Interviews with a profile and the same role title, not yet consolidated together."""
+        groups: dict[str, list[Interview]] = {}
+        for iv in interviews:
+            if iv.status in PROFILE_STATUSES:
+                groups.setdefault(" ".join(iv.role_title.split()), []).append(iv)
+        member_sets = [{m.id for m in members} for _, members in roles]
+        return [
+            (title, sorted(ivs, key=lambda i: i.id))
+            for title, ivs in groups.items()
+            if len(ivs) >= 2 and not any({i.id for i in ivs} <= ms for ms in member_sets)
+        ]
 
     @app.post("/interviews", dependencies=[Depends(admin)])
     def create_interview(
@@ -235,6 +259,103 @@ def create_app(settings: Settings | None = None, llm: LLM | None = None) -> Fast
         store.approve(iv.id, latest.id, "manager")
         store.set_status(iv.id, "validated")
         return RedirectResponse(f"/interviews/{iv.id}/report", status_code=303)
+
+    # ---- roles: several interviews of one role, consolidated ---------------------------------
+    def role_or_404(role_id: int) -> Role:
+        found = store.get_role(role_id)
+        if not found:
+            raise HTTPException(404, "התפקיד לא נמצא")
+        return found
+
+    def build_role(role: Role) -> None:
+        members = [iv for iv in store.role_members(role.id) if iv.status in PROFILE_STATUSES]
+        if len(members) < 2:
+            raise HTTPException(400, "צריך לפחות שני ראיונות עם אפיון כדי לאחד")
+        versions = [store.latest_version(iv.id) for iv in members]
+        labels = [consolidate.label(i) for i in range(len(members))]
+        sources = [(lbl, ver.profile, iv.status == "validated") for lbl, ver, iv in zip(labels, versions, members)]
+        try:
+            result = llm.consolidate(role.title, role.department, sources)
+        except LLMError as e:
+            raise HTTPException(502, str(e)) from e
+        view = consolidate.compare(result, [ver.profile for ver in versions])
+        result = result.model_copy(update={"profile": view.report.profile})  # hours computed from the sources
+        store.save_role_profile(
+            role.id,
+            result,
+            [{"interview_id": iv.id, "profile_id": ver.id, "label": lbl} for iv, ver, lbl in zip(members, versions, labels)],
+        )
+
+    @app.post("/roles", dependencies=[Depends(admin)])
+    async def create_role(request: Request):
+        form = await request.form()
+        ids = sorted({int(x) for x in form.getlist("interview_ids") if str(x).isdigit()})
+        members = [iv for iv in map(store.get_interview, ids) if iv and iv.status in PROFILE_STATUSES]
+        if len(members) < 2:
+            raise HTTPException(400, "בחרו לפחות שני ראיונות שכבר נותחו")
+        title = str(form.get("title") or "").strip() or most_common([iv.role_title for iv in members])
+        department = most_common([iv.department for iv in members])
+        role = store.get_role(store.create_role(title, department, [iv.id for iv in members]))
+        build_role(role)
+        return RedirectResponse(f"/roles/{role.id}", status_code=303)
+
+    def most_common(values: list[str]) -> str:
+        values = [v.strip() for v in values if v.strip()]
+        return max(values, key=values.count) if values else ""
+
+    @app.get("/roles/{role_id}", response_class=HTMLResponse, dependencies=[Depends(admin)])
+    def role_page(request: Request, role_id: int, names: int = 0):
+        role = role_or_404(role_id)
+        members = store.role_members(role.id)
+        latest = store.latest_role_profile(role.id)
+        ctx = {"role": role, "members": members, "latest": latest, "names": names, "view": None}
+        if latest:
+            versions = [store.get_version(s["profile_id"]) for s in latest.sources]
+            ctx["view"] = consolidate.compare(latest.consolidation, [v.profile for v in versions])
+            ctx["sources"] = [(s, store.get_interview(s["interview_id"])) for s in latest.sources]
+            current = {iv.id: store.latest_version(iv.id) for iv in members if iv.status in PROFILE_STATUSES}
+            used = {s["interview_id"]: s["profile_id"] for s in latest.sources}
+            ctx["stale"] = set(used) != set(current) or any(
+                current[i] and current[i].id != used[i] for i in current
+            )
+        member_ids = {iv.id for iv in members}
+        ctx["candidates"] = [
+            iv for iv in store.list_interviews() if iv.status in PROFILE_STATUSES and iv.id not in member_ids
+        ]
+        return templates.TemplateResponse(request, "role.html", ctx)
+
+    @app.post("/roles/{role_id}/rebuild", dependencies=[Depends(admin)])
+    def rebuild_role(role_id: int):
+        role = role_or_404(role_id)
+        build_role(role)
+        return RedirectResponse(f"/roles/{role.id}", status_code=303)
+
+    @app.post("/roles/{role_id}/members", dependencies=[Depends(admin)])
+    def add_role_member(role_id: int, interview_id: int = Form(...)):
+        role = role_or_404(role_id)
+        iv = interview_or_404(interview_id)
+        if iv.status not in PROFILE_STATUSES:
+            raise HTTPException(400, "אפשר לצרף רק ראיון שכבר נותח")
+        store.add_role_members(role.id, [iv.id])
+        return RedirectResponse(f"/roles/{role.id}", status_code=303)
+
+    @app.post("/roles/{role_id}/members/{interview_id}/remove", dependencies=[Depends(admin)])
+    def remove_role_member(role_id: int, interview_id: int):
+        role = role_or_404(role_id)
+        store.remove_role_member(role.id, interview_id)
+        return RedirectResponse(f"/roles/{role.id}", status_code=303)
+
+    @app.get("/roles/{role_id}/profile.json", dependencies=[Depends(admin)])
+    def role_json(role_id: int):
+        role = role_or_404(role_id)
+        latest = store.latest_role_profile(role.id)
+        if latest is None:
+            raise HTTPException(404, "עדיין אין אפיון מאוחד")
+        return Response(
+            latest.consolidation.model_dump_json(indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="role-{role.id}-consolidated.json"'},
+        )
 
     # ---- validation: employee ----------------------------------------------------------------
     def review_or_404(token: str) -> Interview:

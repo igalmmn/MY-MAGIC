@@ -19,15 +19,39 @@
     </form>
   </section>
 
+  {% if roles or suggestions %}
+  <section class="card">
+    <h2>תפקידים מאוחדים</h2>
+    <p class="muted">כמה ראיונות של אותו תפקיד, מאוחדים לאפיון אחד עם השוואה בין העובדים.</p>
+    {% for title, ivs in suggestions %}
+      <form method="post" action="/roles" class="suggestion busy-form">
+        {% for iv in ivs %}<input type="hidden" name="interview_ids" value="{{ iv.id }}">{% endfor %}
+        <input type="hidden" name="title" value="{{ title }}">
+        <span>יש {{ ivs|length }} ראיונות מנותחים לתפקיד <strong>{{ title }}</strong>.</span>
+        <button type="submit" class="primary">אחד לאפיון תפקיד</button>
+      </form>
+    {% endfor %}
+    {% if roles %}
+    <ul class="role-list">
+      {% for role, members in roles %}
+        <li><a href="/roles/{{ role.id }}">{{ role.title }}</a>
+          <span class="muted">{% if role.department %}{{ role.department }} · {% endif %}{{ members|length }} ראיונות</span></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+  {% endif %}
+
   <section class="card">
     <h2>ראיונות</h2>
     {% if interviews %}
     <div class="table-wrap">
     <table>
-      <thead><tr><th>עובד/ת</th><th>תפקיד</th><th>מחלקה</th><th>סטטוס</th><th>קישור לעובד/ת</th><th>פעולות</th></tr></thead>
+      <thead><tr><th class="pick" title="בחירה לאיחוד"></th><th>עובד/ת</th><th>תפקיד</th><th>מחלקה</th><th>סטטוס</th><th>קישור לעובד/ת</th><th>פעולות</th></tr></thead>
       <tbody>
       {% for iv in interviews %}
         <tr>
+          <td class="pick">{% if iv.status in PROFILE_STATUSES %}<input type="checkbox" name="interview_ids" value="{{ iv.id }}" form="merge-form" aria-label="בחר לאיחוד">{% endif %}</td>
           <td>{{ iv.employee_name or "—" }}</td>
           <td>{{ iv.role_title }}</td>
           <td>{{ iv.department or "—" }}</td>
@@ -50,6 +74,10 @@
       </tbody>
     </table>
     </div>
+    <form method="post" action="/roles" id="merge-form" class="merge-bar busy-form">
+      <span class="muted">סמנו שני ראיונות מנותחים או יותר של אותו תפקיד:</span>
+      <button type="submit" id="merge-btn" disabled>אחד את הנבחרים</button>
+    </form>
     {% else %}
       <p class="muted">עדיין אין ראיונות.</p>
     {% endif %}
@@ -67,6 +95,18 @@
     const b = f.querySelector("button");
     b.disabled = true;
     b.textContent = "מנתח… (עד דקה או שתיים)";
+  }));
+  document.querySelectorAll(".busy-form").forEach(f => f.addEventListener("submit", () => {
+    const b = f.querySelector("button");
+    b.disabled = true;
+    b.textContent = "מאחד… (עד כמה דקות)";
+  }));
+  const picks = [...document.querySelectorAll('input[form="merge-form"]')];
+  const mergeBtn = document.getElementById("merge-btn");
+  picks.forEach(c => c.addEventListener("change", () => {
+    const n = picks.filter(x => x.checked).length;
+    mergeBtn.disabled = n < 2;
+    mergeBtn.textContent = n >= 2 ? `אחד ${n} ראיונות` : "אחד את הנבחרים";
   }));
 </script>
 {% endblock %}

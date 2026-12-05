@@ -10,7 +10,7 @@ import anthropic
 
 from . import prompts
 from .config import Settings
-from .schema import RoleProfile
+from .schema import Consolidation, RoleProfile, SystemMapping, TaskMapping, TaskVariant
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
@@ -36,6 +36,10 @@ class LLM(Protocol):
     def synthesize(self, context: str, transcript: str) -> RoleProfile: ...
 
     def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile: ...
+
+    def consolidate(
+        self, role_title: str, department: str, sources: list[tuple[str, RoleProfile, bool]]
+    ) -> Consolidation: ...
 
 
 @dataclass
@@ -91,13 +95,21 @@ class AnthropicLLM:
         request = prompts.revision_request(context, profile.model_dump_json(indent=1), feedback)
         return self._profile_call(prompts.REVISER_SYSTEM, request, "לעדכן את האפיון")
 
-    def _profile_call(self, system: str, request: str, what: str) -> RoleProfile:
+    def consolidate(
+        self, role_title: str, department: str, sources: list[tuple[str, RoleProfile, bool]]
+    ) -> Consolidation:
+        request = prompts.consolidation_request(
+            role_title, department, [(label, p.model_dump_json(indent=1), ok) for label, p, ok in sources]
+        )
+        return self._profile_call(prompts.CONSOLIDATOR_SYSTEM, request, "לאחד את האפיונים", Consolidation)
+
+    def _profile_call(self, system: str, request: str, what: str, output=RoleProfile):
         with self.client.beta.messages.stream(
             model=self.settings.model,
             max_tokens=64000,
             system=system,
             output_config={"effort": self.settings.synthesis_effort},
-            output_format=RoleProfile,
+            output_format=output,
             messages=[{"role": "user", "content": request}],
             **self._extra(),
         ) as stream:
@@ -142,7 +154,7 @@ class DemoLLM:
         return InterviewTurn(text=text, api_content=[{"type": "text", "text": text}])
 
     def synthesize(self, context: str, transcript: str) -> RoleProfile:
-        return demo_profile()
+        return demo_profile(variant=sum(map(ord, context)) % 3)
 
     def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile:
         # Scripted stand-in: drop the answered questions and note the comments in the summary.
@@ -154,8 +166,54 @@ class DemoLLM:
             data["summary"] = profile.summary + " (עודכן לפי הערות האימות.)"
         return RoleProfile.model_validate(data)
 
+    def consolidate(
+        self, role_title: str, department: str, sources: list[tuple[str, RoleProfile, bool]]
+    ) -> Consolidation:
+        # Scripted stand-in: tasks and systems with the same name are the same; the first profile is the base.
+        tasks, task_map, systems, system_map = {}, {}, {}, {}
+        for label, p, _ in sources:
+            for t in p.tasks:
+                tasks.setdefault(t.name, t)
+                task_map.setdefault(t.name, []).append(TaskVariant(employee=label, task_name=t.name))
+            for s in p.systems:
+                systems.setdefault(s.name, s)
+                system_map.setdefault(s.name, []).append(label)
+        base = sources[0][1].model_copy(
+            update={
+                "tasks": list(tasks.values()),
+                "systems": list(systems.values()),
+                "summary": f"אפיון מאוחד מ-{len(sources)} ראיונות. " + sources[0][1].summary,
+            }
+        )
+        return Consolidation(
+            profile=base,
+            task_map=[TaskMapping(task_name=n, variants=v) for n, v in task_map.items()],
+            system_map=[SystemMapping(system_name=n, employees=e) for n, e in system_map.items()],
+            differences=[
+                {
+                    "topic": "מעקב מול ספקים",
+                    "description": "חלק מהעובדים מרכזים את תשובות הספקים בקובץ Excel, ואחרים מעדכנים ישירות ב-ERP.",
+                    "recommendation": "לאמץ עדכון ישיר ב-ERP כסטנדרט, ולבטל את הקובץ המקביל.",
+                }
+            ],
+        )
 
-def demo_profile() -> RoleProfile:
+
+DEMO_VARIANTS = [1.0, 1.6, 0.6]  # hour multipliers, so demo interviews of one role differ
+
+
+def demo_profile(variant: int = 0) -> RoleProfile:
+    profile = _demo_profile()
+    if variant:
+        factor = DEMO_VARIANTS[variant % len(DEMO_VARIANTS)]
+        for t in profile.tasks:
+            t.hours_per_week = round(t.hours_per_week * factor, 1)
+            if t.time_per_occurrence_minutes:
+                t.time_per_occurrence_minutes = round(t.time_per_occurrence_minutes * factor)
+    return profile
+
+
+def _demo_profile() -> RoleProfile:
     return RoleProfile.model_validate(
         {
             "role_title": "מתאם/ת הזמנות",

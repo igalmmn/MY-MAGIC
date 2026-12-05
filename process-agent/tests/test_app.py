@@ -244,3 +244,104 @@ def manager_fields(data, **overrides):
         })
     fields.update(overrides)
     return fields
+
+
+# ---- consolidating several interviews of one role ---------------------------------------------
+
+from contextlib import contextmanager
+
+from app.consolidate import compare
+from app.schema import Consolidation, TaskMapping, TaskVariant
+
+
+def two_profiles():
+    a, b = demo_profile(), demo_profile(variant=2)  # b: hours x0.6
+    b.tasks.append(a.tasks[0].model_copy(update={"name": "ספירת מלאי", "hours_per_week": 3}))
+    return a, b
+
+
+def test_compare_hours_come_from_the_sources():
+    a, b = two_profiles()
+    c = DemoLLM().consolidate("מתאם/ת הזמנות", "רכש", [("עובד/ת 1", a, True), ("עובד/ת 2", b, False)])
+    view = compare(c, [a, b])
+    rows = {r.task.name: r for r in view.tasks}
+    erp = rows["עדכון הזמנות ב-ERP"]
+    assert erp.hours == [7.5, 4.5] and erp.average == pytest.approx(6) and erp.high_variation
+    assert not rows["דוח שבועי למנהל הרכש"].high_variation  # 2 vs 1.2: under an hour apart
+    stock = rows["ספירת מלאי"]
+    assert stock.hours == [None, 3] and stock.performers == 1 and stock.average == pytest.approx(1.5)
+    assert view.shared_tasks == 3 and view.unmapped == []
+    assert view.report.profile.tasks[0].hours_per_week == 6  # the merged profile gets the computed average
+    assert view.totals == [pytest.approx(14.5), pytest.approx(11.7)]
+
+
+def test_compare_ignores_bad_mapping_and_reports_unmapped_tasks():
+    a, b = two_profiles()
+    c = DemoLLM().consolidate("x", "", [("עובד/ת 1", a, False), ("עובד/ת 2", b, False)])
+    c.task_map = [
+        TaskMapping(task_name="עדכון הזמנות ב-ERP", variants=[
+            TaskVariant(employee="עובד/ת 1", task_name="עדכון הזמנות ב-ERP"),
+            TaskVariant(employee="עובד/ת 1", task_name="עדכון הזמנות ב-ERP"),  # duplicate: counted once
+            TaskVariant(employee="עובד/ת 9", task_name="עדכון הזמנות ב-ERP"),  # no such employee
+            TaskVariant(employee="עובד/ת 2", task_name="משימה שלא קיימת"),
+        ]),
+    ]
+    view = compare(c, [a, b])
+    erp = next(r for r in view.tasks if r.task.name == "עדכון הזמנות ב-ERP")
+    assert erp.hours == [7.5, None]
+    assert ("עובד/ת 2", "ספירת מלאי") in view.unmapped and len(view.unmapped) == 2 + 4
+
+
+def analyzed(client, name: str) -> str:
+    client.post("/interviews", data={"employee_name": name, "role_title": "מתאמת הזמנות", "department": "רכש"})
+    token = client.get("/").text.split('href="/i/')[1].split('"')[0]  # newest first
+    client.post(f"/api/i/{token}/start")
+    client.post(f"/api/i/{token}/message", json={"text": "תשובה"})
+    iv_id = len(client.get("/").text.split('href="/i/')) - 1
+    client.post(f"/interviews/{iv_id}/analyze")
+    return token
+
+
+def test_role_flow(client):
+    analyzed(client, "דנה")
+    assert "אחד לאפיון תפקיד" not in client.get("/").text  # one interview is not enough
+    analyzed(client, "יוסי")
+    assert "יש 2 ראיונות מנותחים לתפקיד" in client.get("/").text
+
+    r = client.post("/roles", data={"interview_ids": ["1", "2"]}, follow_redirects=False)
+    assert r.headers["location"] == "/roles/1"
+    page = client.get("/roles/1").text
+    assert "השוואה בין העובדים" in page and "הבדלים בדרכי העבודה" in page and "עובד/ת 2" in page
+    assert "יוסי" not in page and "יוסי" in client.get("/roles/1?names=1").text  # names hidden by default
+    assert "אחד לאפיון תפקיד" not in client.get("/").text  # suggestion gone once consolidated
+    assert client.get("/roles/1/profile.json").json()["profile"]["role_title"] == "מתאם/ת הזמנות"
+    assert "אחד מחדש" not in page
+
+    # a change in a source profile marks the consolidation stale, until it is rebuilt
+    data = client.get("/interviews/1/profile.json").json()
+    client.post("/interviews/1/edit", data={**employee_form(demo_profile(), **{"tasks-0-hours": "20"}), **manager_fields(data)})
+    assert "אחד מחדש" in client.get("/roles/1").text
+    client.post("/roles/1/rebuild")
+    page = client.get("/roles/1").text
+    assert "אחד מחדש" not in page and "20.0" in page
+
+    assert client.post("/roles", data={"interview_ids": ["1"]}).status_code == 400
+    client.post("/roles/1/members/2/remove")
+    assert client.post("/roles/1/rebuild").status_code == 400
+
+
+def test_consolidate_sends_labels_not_names():
+    final = SimpleNamespace(stop_reason="end_turn", parsed_output="parsed")
+    calls = []
+
+    @contextmanager
+    def stream(**kw):
+        calls.append(kw)
+        yield SimpleNamespace(get_final_message=lambda: final)
+
+    fake = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(stream=stream)))
+    llm = AnthropicLLM(Settings(), client=fake)
+    assert llm.consolidate("מתאם/ת", "רכש", [("עובד/ת 1", demo_profile(), True)]) == "parsed"
+    assert calls[0]["output_format"] is Consolidation
+    request = calls[0]["messages"][0]["content"]
+    assert 'employee="עובד/ת 1" status="אומת"' in request

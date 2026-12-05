@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .schema import RoleProfile
+from .schema import Consolidation, RoleProfile
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS interviews (
@@ -52,6 +52,24 @@ CREATE TABLE IF NOT EXISTS approvals (
     interview_id INTEGER NOT NULL REFERENCES interviews(id),
     profile_id INTEGER NOT NULL REFERENCES profiles(id),
     role TEXT NOT NULL,              -- employee | manager
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS roles (       -- a role consolidated from several interviews
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    department TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS role_members (
+    role_id INTEGER NOT NULL REFERENCES roles(id),
+    interview_id INTEGER NOT NULL REFERENCES interviews(id),
+    PRIMARY KEY (role_id, interview_id)
+);
+CREATE TABLE IF NOT EXISTS role_profiles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role_id INTEGER NOT NULL REFERENCES roles(id),
+    consolidation_json TEXT NOT NULL,
+    sources_json TEXT NOT NULL,      -- [{"interview_id", "profile_id", "label"}] the consolidation was built from
     created_at TEXT NOT NULL
 );
 """
@@ -195,6 +213,10 @@ class Store:
         row = self._one("SELECT * FROM profiles WHERE interview_id = ? ORDER BY id DESC LIMIT 1", (interview_id,))
         return ProfileVersion.from_row(row) if row else None
 
+    def get_version(self, profile_id: int) -> "ProfileVersion | None":
+        row = self._one("SELECT * FROM profiles WHERE id = ?", (profile_id,))
+        return ProfileVersion.from_row(row) if row else None
+
     def versions(self, interview_id: int) -> list["ProfileVersion"]:
         with self._lock:
             rows = self._db.execute(
@@ -235,6 +257,77 @@ class Store:
             (interview_id, role),
         )
         return Approval(**dict(row)) if row else None
+
+    # roles consolidated from several interviews
+    def create_role(self, title: str, department: str, interview_ids: list[int]) -> int:
+        role_id = self._write(
+            "INSERT INTO roles (title, department, created_at) VALUES (?, ?, ?)",
+            (title.strip(), department.strip(), _now()),
+        )
+        self.add_role_members(role_id, interview_ids)
+        return role_id
+
+    def add_role_members(self, role_id: int, interview_ids: list[int]) -> None:
+        with self._lock:
+            self._db.executemany(
+                "INSERT OR IGNORE INTO role_members (role_id, interview_id) VALUES (?, ?)",
+                [(role_id, i) for i in interview_ids],
+            )
+            self._db.commit()
+
+    def remove_role_member(self, role_id: int, interview_id: int) -> None:
+        self._write("DELETE FROM role_members WHERE role_id = ? AND interview_id = ?", (role_id, interview_id))
+
+    def get_role(self, role_id: int) -> "Role | None":
+        row = self._one("SELECT * FROM roles WHERE id = ?", (role_id,))
+        return Role(**dict(row)) if row else None
+
+    def list_roles(self) -> list["Role"]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM roles ORDER BY id DESC").fetchall()
+        return [Role(**dict(r)) for r in rows]
+
+    def role_members(self, role_id: int) -> list[Interview]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT i.* FROM interviews i JOIN role_members m ON m.interview_id = i.id"
+                " WHERE m.role_id = ? ORDER BY i.id",
+                (role_id,),
+            ).fetchall()
+        return [Interview(**dict(r)) for r in rows]
+
+    def save_role_profile(self, role_id: int, consolidation: Consolidation, sources: list[dict]) -> int:
+        return self._write(
+            "INSERT INTO role_profiles (role_id, consolidation_json, sources_json, created_at) VALUES (?, ?, ?, ?)",
+            (role_id, consolidation.model_dump_json(), json.dumps(sources, ensure_ascii=False), _now()),
+        )
+
+    def latest_role_profile(self, role_id: int) -> "RoleProfileVersion | None":
+        row = self._one("SELECT * FROM role_profiles WHERE role_id = ? ORDER BY id DESC LIMIT 1", (role_id,))
+        if not row:
+            return None
+        return RoleProfileVersion(
+            id=row["id"],
+            consolidation=Consolidation.model_validate_json(row["consolidation_json"]),
+            sources=json.loads(row["sources_json"]),
+            created_at=row["created_at"],
+        )
+
+
+@dataclass
+class Role:
+    id: int
+    title: str
+    department: str
+    created_at: str
+
+
+@dataclass
+class RoleProfileVersion:
+    id: int
+    consolidation: Consolidation
+    sources: list[dict]
+    created_at: str
 
 
 @dataclass

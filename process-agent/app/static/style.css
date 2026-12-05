@@ -163,3 +163,21 @@ select { font: inherit; width: 100%; padding: 8px 10px; border: 1px solid var(--
 .approve-box { margin-top: 20px; display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .approve-box p { margin: 0; font-weight: 600; }
 .past-reviews ul { font-size: .9rem; }
+
+/* roles: consolidated from several interviews */
+.notice.warn { background: #fff4d6; color: #6b4e00; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.inline-form { display: inline; margin: 0; }
+.suggestion { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  padding: 10px 12px; border: 1px dashed var(--accent); border-radius: 8px; margin-bottom: 10px; background: var(--accent-soft); }
+.role-list { margin: 6px 0 0; padding-inline-start: 20px; }
+.role-list li { margin-bottom: 4px; }
+.merge-bar { display: flex; gap: 12px; align-items: center; justify-content: flex-end; margin: 12px 0 0; flex-wrap: wrap; }
+th.pick, td.pick { width: 28px; padding-inline: 6px; }
+td.pick input { width: auto; margin: 0; }
+.compare th.num, .compare td.num { text-align: center; }
+.compare tfoot th { color: var(--ink); border-top: 2px solid var(--line); }
+.compare tr.gap td { background: #fffaf0; }
+.gap-chip { background: #fff4d6; color: var(--warn); }
+.difference { border-inline-start: 3px solid var(--accent); padding: 2px 12px; margin: 0 0 14px; }
+.difference h3 { margin-top: 0; }
+.difference p { margin: 4px 0; }
