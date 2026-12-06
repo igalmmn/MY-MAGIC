@@ -93,6 +93,19 @@ CREATE TABLE IF NOT EXISTS role_profiles (
     sources_json TEXT NOT NULL,      -- [{"interview_id", "profile_id", "label"}] the consolidation was built from
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS api_usage (    -- tokens and estimated cost of every Claude call
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    interview_id INTEGER REFERENCES interviews(id),
+    role_id INTEGER REFERENCES roles(id),
+    kind TEXT NOT NULL,              -- interview | synthesize | revise | match_log | consolidate
+    model TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cache_read INTEGER NOT NULL,
+    cache_write INTEGER NOT NULL,
+    cost_usd REAL NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 # Columns added after the first release; added to existing databases on startup.
@@ -101,6 +114,8 @@ MIGRATIONS = [
     ("profiles", "note", "TEXT NOT NULL DEFAULT ''"),
     ("messages", "via", "TEXT NOT NULL DEFAULT 'text'"),  # text | voice (transcribed from speech)
     ("interviews", "survey", "INTEGER NOT NULL DEFAULT 0"),  # 1 = questionnaire before the interview
+    ("interviews", "feedback_score", "INTEGER"),  # the employee's 1-5 rating of the interview itself
+    ("interviews", "feedback_text", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 
@@ -120,6 +135,8 @@ class Interview:
     created_at: str
     completed_at: str | None
     survey: int = 0
+    feedback_score: int | None = None
+    feedback_text: str = ""
 
 
 @dataclass
@@ -198,13 +215,50 @@ class Store:
         api_content: Any,
         visible: bool = True,
         via: str = "text",
-    ) -> None:
+    ) -> int:
         payload = None if api_content is None else json.dumps(api_content, ensure_ascii=False)
-        self._write(
+        return self._write(
             "INSERT INTO messages (interview_id, role, display_text, api_content, visible, created_at, via)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)",
             (interview_id, role, display_text, payload, int(visible), _now(), via),
         )
+
+    def delete_message(self, message_id: int) -> None:
+        self._write("DELETE FROM messages WHERE id = ?", (message_id,))
+
+    def has_reply(self, interview_id: int) -> bool:
+        return self._one("SELECT 1 FROM messages WHERE interview_id = ? AND role = 'assistant'", (interview_id,)) is not None
+
+    def save_feedback(self, interview_id: int, score: int, text: str) -> None:
+        self._write(
+            "UPDATE interviews SET feedback_score = ?, feedback_text = ? WHERE id = ?", (score, text, interview_id)
+        )
+
+    # usage
+    def add_usage(self, usage, kind: str, interview_id: int | None = None, role_id: int | None = None) -> None:
+        self._write(
+            "INSERT INTO api_usage (interview_id, role_id, kind, model, input_tokens, output_tokens, cache_read,"
+            " cache_write, cost_usd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                interview_id, role_id, kind, usage.model, usage.input_tokens, usage.output_tokens,
+                usage.cache_read, usage.cache_write, usage.cost_usd, _now(),
+            ),
+        )
+
+    def cost_by_interview(self) -> dict[int, float]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT interview_id, SUM(cost_usd) AS c FROM api_usage WHERE interview_id IS NOT NULL GROUP BY interview_id"
+            ).fetchall()
+        return {r["interview_id"]: r["c"] for r in rows}
+
+    def usage_summary(self) -> dict[str, Any]:
+        row = self._one(
+            "SELECT COUNT(*) AS calls, COALESCE(SUM(cost_usd), 0) AS cost, COALESCE(SUM(input_tokens + cache_read"
+            " + cache_write), 0) AS input, COALESCE(SUM(output_tokens), 0) AS output FROM api_usage",
+            (),
+        )
+        return dict(row)
 
     def messages(self, interview_id: int) -> list[Message]:
         with self._lock:

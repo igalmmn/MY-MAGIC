@@ -3,6 +3,9 @@
 `DemoLLM` is a scripted stand-in with the same interface, for trying the app and for tests without an API key.
 """
 
+import logging
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -27,8 +30,60 @@ REFUSAL_TEXT = "לא אוכל להמשיך בנושא הזה. בוא/י נחזו
 DEFAULT_CLOSING = "תודה רבה על הזמן! הראיון הסתיים, והממצאים יעברו לניתוח."
 
 
+log = logging.getLogger(__name__)
+
+# $ per million tokens: input, output, cache read, cache write (5 minutes). An estimate for the dashboard;
+# the bill on the Claude Console is the source of truth.
+PRICES = {
+    "claude-opus-5-5": (4.0, 20.0, 0.20, 5.0),
+    "claude-opus-5": (5.0, 25.0, 0.50, 6.25),
+    "claude-opus-4-8": (5.0, 25.0, 0.50, 6.25),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10, 2.5),
+}
+
+
 class LLMError(RuntimeError):
-    """A Claude call ended without a usable answer (refusal, truncation)."""
+    """A Claude call ended without a usable answer (refusal, truncation, API error)."""
+
+
+@dataclass
+class Usage:
+    model: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+
+    @property
+    def cost_usd(self) -> float:
+        p_in, p_out, p_read, p_write = PRICES.get(self.model, PRICES["claude-opus-5-5"])
+        return (
+            self.input_tokens * p_in + self.output_tokens * p_out + self.cache_read * p_read + self.cache_write * p_write
+        ) / 1_000_000
+
+
+@contextmanager
+def api_errors():
+    """Turns API failures into an LLMError with a message the employee or manager can act on."""
+    try:
+        yield
+    except anthropic.AuthenticationError as e:
+        log.error("Claude API: authentication failed: %s", e)
+        raise LLMError("מפתח ה-API של Claude חסר או לא תקין. פנו למנהל/ת המערכת.") from e
+    except anthropic.PermissionDeniedError as e:
+        log.error("Claude API: permission denied: %s", e)
+        raise LLMError("למפתח ה-API אין הרשאה למודל. פנו למנהל/ת המערכת.") from e
+    except anthropic.RateLimitError as e:
+        log.warning("Claude API: rate limited: %s", e)
+        raise LLMError("יש כרגע יותר מדי בקשות. נסו שוב בעוד דקה.") from e
+    except anthropic.APIConnectionError as e:  # includes timeouts
+        log.warning("Claude API: connection failed: %s", e)
+        raise LLMError("אין חיבור לשירות של Claude. בדקו את החיבור ונסו שוב.") from e
+    except anthropic.APIStatusError as e:
+        log.error("Claude API: status %s: %s", e.status_code, e)
+        if e.status_code >= 500:
+            raise LLMError("השירות של Claude עמוס כרגע. נסו שוב בעוד רגע.") from e
+        raise LLMError(f"שגיאה בקריאה ל-Claude ({e.status_code}).") from e
 
 
 @dataclass
@@ -40,6 +95,8 @@ class InterviewTurn:
 
 
 class LLM(Protocol):
+    def pop_usage(self) -> list[Usage]: ...
+
     def interview_turn(self, context: str, history: list[dict[str, Any]]) -> InterviewTurn: ...
 
     def synthesize(self, context: str, transcript: str, logs_text: str = "") -> RoleProfile: ...
@@ -57,6 +114,28 @@ class LLM(Protocol):
 class AnthropicLLM:
     settings: Settings
     client: anthropic.Anthropic = field(default_factory=anthropic.Anthropic)
+    _local: threading.local = field(default_factory=threading.local, repr=False)
+
+    def _record(self, message) -> None:
+        """Usage of the calls this thread made; the app reads it with pop_usage() after each call."""
+        u = getattr(message, "usage", None)
+        if u is None:
+            return
+        usage = Usage(
+            model=getattr(message, "model", None) or self.settings.model,
+            input_tokens=u.input_tokens or 0,
+            output_tokens=u.output_tokens or 0,
+            cache_read=getattr(u, "cache_read_input_tokens", 0) or 0,
+            cache_write=getattr(u, "cache_creation_input_tokens", 0) or 0,
+        )
+        if not hasattr(self._local, "usage"):
+            self._local.usage = []
+        self._local.usage.append(usage)
+
+    def pop_usage(self) -> list[Usage]:
+        usage = getattr(self._local, "usage", [])
+        self._local.usage = []
+        return usage
 
     def _extra(self) -> dict[str, Any]:
         if not self.settings.fallbacks:
@@ -64,19 +143,9 @@ class AnthropicLLM:
         return {"betas": [FALLBACK_BETA], "fallbacks": "default"}
 
     def interview_turn(self, context: str, history: list[dict[str, Any]]) -> InterviewTurn:
-        response = self.client.beta.messages.create(
-            model=self.settings.model,
-            max_tokens=16000,
-            system=[
-                {"type": "text", "text": prompts.INTERVIEWER_SYSTEM},
-                {"type": "text", "text": context},
-            ],
-            tools=[prompts.FINISH_TOOL],
-            output_config={"effort": self.settings.interview_effort},
-            cache_control={"type": "ephemeral"},  # caches the growing conversation prefix
-            messages=history,
-            **self._extra(),
-        )
+        with api_errors():
+            response = self._turn(context, history)
+        self._record(response)
 
         if response.stop_reason == "refusal":
             return InterviewTurn(text=REFUSAL_TEXT, api_content=None)
@@ -96,6 +165,21 @@ class AnthropicLLM:
         # Replay every block unchanged (thinking and fallback blocks included) on the next turn.
         blocks = [b.to_dict() for b in response.content]
         return InterviewTurn(text=text, api_content=blocks)
+
+    def _turn(self, context: str, history: list[dict[str, Any]]):
+        return self.client.beta.messages.create(
+            model=self.settings.model,
+            max_tokens=16000,
+            system=[
+                {"type": "text", "text": prompts.INTERVIEWER_SYSTEM},
+                {"type": "text", "text": context},
+            ],
+            tools=[prompts.FINISH_TOOL],
+            output_config={"effort": self.settings.interview_effort},
+            cache_control={"type": "ephemeral"},  # caches the growing conversation prefix
+            messages=history,
+            **self._extra(),
+        )
 
     def synthesize(self, context: str, transcript: str, logs_text: str = "") -> RoleProfile:
         return self._profile_call(
@@ -119,7 +203,7 @@ class AnthropicLLM:
         return self._profile_call(prompts.CONSOLIDATOR_SYSTEM, request, "לאחד את האפיונים", Consolidation)
 
     def _profile_call(self, system: str, request: str, what: str, output=RoleProfile):
-        with self.client.beta.messages.stream(
+        with api_errors(), self.client.beta.messages.stream(
             model=self.settings.model,
             max_tokens=64000,
             system=system,
@@ -129,6 +213,7 @@ class AnthropicLLM:
             **self._extra(),
         ) as stream:
             message = stream.get_final_message()
+        self._record(message)
 
         if message.stop_reason == "refusal":
             raise LLMError(f"המודל סירב {what}.")
@@ -158,6 +243,9 @@ DEMO_SUMMARY = (
 
 
 class DemoLLM:
+    def pop_usage(self) -> list[Usage]:
+        return []  # no API calls
+
     def interview_turn(self, context: str, history: list[dict[str, Any]]) -> InterviewTurn:
         asked = sum(1 for m in history if m["role"] == "assistant")
         if asked < len(DEMO_QUESTIONS):

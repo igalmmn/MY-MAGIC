@@ -586,3 +586,88 @@ def test_log_flow(client, tmp_path):
     client.post("/interviews/1/analyze")  # a new profile version: the comparison is stale, and the log fed the analysis
     assert "השווה מחדש" in client.get("/interviews/1/report").text
     assert client.post("/interviews/1/logs", files={"file": ("x.pdf", b"x", "application/pdf")}).status_code == 400
+
+
+# ---- pilot readiness: usage, API errors, employee feedback --------------------------------------
+
+def test_usage_is_recorded_with_cost():
+    resp = SimpleNamespace(
+        stop_reason="end_turn",
+        model="claude-opus-5-5",
+        usage=SimpleNamespace(
+            input_tokens=1_000_000, output_tokens=100_000, cache_read_input_tokens=0, cache_creation_input_tokens=0
+        ),
+        content=[block(type="text", text="שאלה?")],
+    )
+    llm = AnthropicLLM(Settings(), client=FakeClient(resp))
+    llm.interview_turn("ctx", [])
+    [usage] = llm.pop_usage()
+    assert usage.cost_usd == pytest.approx(4.0 + 2.0)
+    assert llm.pop_usage() == []
+
+
+def _raising_client(error):
+    def create(**kw):
+        raise error
+    return SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
+
+
+def test_api_errors_become_hebrew_messages():
+    import anthropic
+    import httpx2
+
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    auth = anthropic.AuthenticationError(
+        "bad key", response=httpx2.Response(401, request=request), body=None
+    )
+    with pytest.raises(LLMError, match="מפתח ה-API"):
+        AnthropicLLM(Settings(), client=_raising_client(auth)).interview_turn("ctx", [])
+    with pytest.raises(LLMError, match="אין חיבור"):
+        AnthropicLLM(Settings(), client=_raising_client(anthropic.APIConnectionError(request=request))).interview_turn(
+            "ctx", []
+        )
+    busy = anthropic.InternalServerError("overloaded", response=httpx2.Response(529, request=request), body=None)
+    with pytest.raises(LLMError, match="עמוס"):
+        AnthropicLLM(Settings(), client=_raising_client(busy)).interview_turn("ctx", [])
+
+
+class FlakyLLM(DemoLLM):
+    """Fails the next interview turn when told to."""
+
+    fail = False
+
+    def interview_turn(self, context, history):
+        if self.fail:
+            raise LLMError("השירות של Claude עמוס כרגע. נסו שוב בעוד רגע.")
+        return super().interview_turn(context, history)
+
+
+def test_failed_turn_keeps_the_interview_consistent(tmp_path):
+    llm = FlakyLLM()
+    c = TestClient(create_app(Settings(demo=True, db_path=str(tmp_path / "f.db")), llm))
+    token = make_interview(c)
+
+    llm.fail = True  # the first question fails: the employee can press start again
+    assert c.post(f"/api/i/{token}/start").status_code == 502
+    llm.fail = False
+    started = c.post(f"/api/i/{token}/start").json()
+    assert started["status"] == "active" and len(started["messages"]) == 1
+
+    llm.fail = True  # an answer that fails is not kept, so sending it again leaves no duplicate
+    r = c.post(f"/api/i/{token}/message", json={"text": "תשובה"})
+    assert r.status_code == 502 and "עמוס" in r.json()["detail"]
+    assert len(c.get(f"/api/i/{token}/messages").json()["messages"]) == 1
+    llm.fail = False
+    c.post(f"/api/i/{token}/message", json={"text": "תשובה"})
+    assert [m["role"] for m in c.get(f"/api/i/{token}/messages").json()["messages"]] == ["assistant", "user", "assistant"]
+
+
+def test_employee_feedback(client):
+    token = make_interview(client)
+    client.post(f"/api/i/{token}/start")
+    assert client.post(f"/api/i/{token}/feedback", json={"score": 5}).status_code == 409  # not during the interview
+    client.post(f"/api/i/{token}/finish")
+    assert client.post(f"/api/i/{token}/feedback", json={"score": 9}).status_code == 422
+    assert client.post(f"/api/i/{token}/feedback", json={"score": 4, "text": "קצת ארוך"}).status_code == 200
+    assert "דירוג 4/5" in client.get("/").text
+    assert 'id="feedback" class="feedback" hidden' in client.get(f"/i/{token}").text

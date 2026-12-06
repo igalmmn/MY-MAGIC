@@ -37,7 +37,20 @@
 
   <main id="log" class="chat-log" aria-live="polite"></main>
 
-  <div id="done" class="done" hidden>הראיון הסתיים. תודה רבה!</div>
+  <div id="done" class="done" hidden>
+    <p>הראיון הסתיים. תודה רבה!</p>
+    <form id="feedback" class="feedback" {% if iv.feedback_score %}hidden{% endif %}>
+      <p>איך היה הראיון בשבילך? (1 = לא טוב, 5 = מצוין)</p>
+      <div class="chips" role="radiogroup" aria-label="דירוג מ-1 עד 5">
+        {% for n in range(1, 6) %}
+        <label class="chip-check"><input type="radio" name="score" value="{{ n }}" required> {{ n }}</label>
+        {% endfor %}
+      </div>
+      <textarea id="fb-text" rows="2" maxlength="1000" placeholder="משהו שכדאי לשנות? (לא חובה)"></textarea>
+      <button type="submit" class="primary">שלח משוב</button>
+    </form>
+    <p id="fb-thanks" hidden>תודה על המשוב!</p>
+  </div>
   <div id="error" class="error" hidden></div>
 
   <div id="voice-bar" class="voice-bar" hidden>

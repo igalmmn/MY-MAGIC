@@ -3,6 +3,7 @@
 import re
 import secrets
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from typing import Literal
@@ -12,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import consolidate, editing, erp_log, prompts, report, speech, survey
 from .config import Settings
@@ -29,6 +30,11 @@ MAX_MESSAGE_CHARS = 4000
 class ChatIn(BaseModel):
     text: str
     via: Literal["text", "voice"] = "text"  # voice = transcribed from speech
+
+
+class FeedbackIn(BaseModel):
+    score: int = Field(ge=1, le=5)
+    text: str = ""
 
 
 def create_app(
@@ -91,11 +97,20 @@ def create_app(
     def visible_messages(iv: Interview) -> list[dict]:
         return [{"role": m.role, "text": m.display_text, "via": m.via} for m in store.messages(iv.id) if m.visible]
 
-    def run_turn(iv: Interview) -> dict:
+    @contextmanager
+    def claude(kind: str, interview_id: int | None = None, role_id: int | None = None):
+        """A Claude call from a request: records its usage (also when it fails) and turns errors into a 502."""
         try:
-            turn = llm.interview_turn(context_of(iv), store.api_history(iv.id))
+            yield
         except LLMError as e:
             raise HTTPException(502, str(e)) from e
+        finally:
+            for usage in llm.pop_usage():
+                store.add_usage(usage, kind, interview_id, role_id)
+
+    def run_turn(iv: Interview) -> dict:
+        with claude("interview", interview_id=iv.id):
+            turn = llm.interview_turn(context_of(iv), store.api_history(iv.id))
         store.add_message(iv.id, "assistant", turn.text, turn.api_content)
         if turn.finished:
             store.set_status(iv.id, "completed")
@@ -116,6 +131,8 @@ def create_app(
                 "PROFILE_STATUSES": PROFILE_STATUSES,
                 "surveyed": store.surveyed_ids(),
                 "profiled": store.profiled_ids(),
+                "costs": store.cost_by_interview(),
+                "usage": store.usage_summary(),
             },
         )
 
@@ -149,10 +166,8 @@ def create_app(
         transcript = store.transcript(iv.id)
         if not transcript.strip() and store.get_survey(iv.id) is None:
             raise HTTPException(400, "אין עדיין ראיון או שאלון לנתח")
-        try:
+        with claude("synthesize", interview_id=iv.id):
             profile = llm.synthesize(context_of(iv), transcript, logs_text(iv))
-        except LLMError as e:
-            raise HTTPException(502, str(e)) from e
         note = "נבנה מהראיון" if transcript.strip() else "נבנה מהשאלון בלבד"
         store.save_profile(iv.id, profile, author="ai", note=note + (" ונתוני המערכת" if store.logs(iv.id) else ""))
         if iv.status != "new":  # a profile from the questionnaire alone leaves the interview open for the employee
@@ -265,10 +280,8 @@ def create_app(
         if not pending or current is None:
             return RedirectResponse(f"/interviews/{iv.id}/report", status_code=303)
         feedback = [(r.author, r.question, r.answer) for r in pending]
-        try:
+        with claude("revise", interview_id=iv.id):
             revised = llm.revise(context_of(iv), current, feedback)
-        except LLMError as e:
-            raise HTTPException(502, str(e)) from e
         store.save_profile(iv.id, revised, author="ai", note="עודכן לפי תשובות האימות")
         store.mark_incorporated([r.id for r in pending])
         if iv.status == "validated":
@@ -416,10 +429,8 @@ def create_app(
         latest = store.latest_version(iv.id)
         if latest is None or not store.logs(iv.id):
             raise HTTPException(400, "צריך אפיון ולוג אחד לפחות")
-        try:
+        with claude("match_log", interview_id=iv.id):
             match = llm.match_log(context_of(iv), latest.profile, logs_text(iv))
-        except LLMError as e:
-            raise HTTPException(502, str(e)) from e
         store.save_log_match(iv.id, latest.id, match)
         return RedirectResponse(f"/interviews/{iv.id}/report#logs", status_code=303)
 
@@ -447,10 +458,8 @@ def create_app(
         versions = [store.latest_version(iv.id) for iv in members]
         labels = [consolidate.label(i) for i in range(len(members))]
         sources = [(lbl, ver.profile, iv.status == "validated") for lbl, ver, iv in zip(labels, versions, members)]
-        try:
+        with claude("consolidate", role_id=role.id):
             result = llm.consolidate(role.title, role.department, sources)
-        except LLMError as e:
-            raise HTTPException(502, str(e)) from e
         view = consolidate.compare(result, [ver.profile for ver in versions])
         result = result.model_copy(update={"profile": view.report.profile})  # hours computed from the sources
         store.save_role_profile(
@@ -576,10 +585,12 @@ def create_app(
     @app.post("/api/i/{token}/start")
     def start(token: str):
         iv = by_token_or_404(token)
-        if iv.status != "new":
+        retry = iv.status == "active" and not store.has_reply(iv.id)  # the first question failed before
+        if iv.status != "new" and not retry:
             return {"status": iv.status, "messages": visible_messages(iv)}
-        store.set_status(iv.id, "active")
-        store.add_message(iv.id, "user", prompts.KICKOFF_MESSAGE, prompts.KICKOFF_MESSAGE, visible=False)
+        if not retry:
+            store.set_status(iv.id, "active")
+            store.add_message(iv.id, "user", prompts.KICKOFF_MESSAGE, prompts.KICKOFF_MESSAGE, visible=False)
         result = run_turn(iv)
         return {"status": "completed" if result["finished"] else "active", "messages": visible_messages(iv)}
 
@@ -592,8 +603,12 @@ def create_app(
         if not text:
             raise HTTPException(400, "הודעה ריקה")
         text = text[:MAX_MESSAGE_CHARS]
-        store.add_message(iv.id, "user", text, prompts.user_content(text, body.via), via=body.via)
-        return run_turn(iv)
+        sent = store.add_message(iv.id, "user", text, prompts.user_content(text, body.via), via=body.via)
+        try:
+            return run_turn(iv)
+        except HTTPException:
+            store.delete_message(sent)  # the employee sends it again; it must not stay unanswered in the history
+            raise
 
     @app.post("/api/i/{token}/transcribe")
     def transcribe(token: str, audio: UploadFile = File(...)):
@@ -613,6 +628,14 @@ def create_app(
         except speech.SpeechError as e:
             raise HTTPException(503, str(e)) from e
         return {"text": text}
+
+    @app.post("/api/i/{token}/feedback")
+    def feedback(token: str, body: FeedbackIn):
+        iv = by_token_or_404(token)
+        if iv.status in ("new", "active"):
+            raise HTTPException(409, "אפשר לדרג אחרי סיום הראיון")
+        store.save_feedback(iv.id, body.score, " ".join(body.text.split())[:1000])
+        return {"ok": True}
 
     @app.post("/api/i/{token}/finish")
     def finish(token: str):

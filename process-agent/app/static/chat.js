@@ -89,7 +89,7 @@
     showError("");
     if (listener && listener.active) listener.stop();
     const via = voiceUsed ? "voice" : "text";
-    bubble("user", text, via);
+    const sent = bubble("user", text, via);
     input.value = "";
     voiceUsed = false;
     autosize();
@@ -102,6 +102,9 @@
       afterReply(data.reply);
     } catch (err) {
       t.remove();
+      sent.remove(); // the server did not keep it: put it back in the box to send again
+      input.value = text;
+      autosize();
       showError(err.message);
     } finally {
       busy = false;
@@ -129,6 +132,18 @@
     if (!confirm("לסיים את הראיון עכשיו?")) return;
     await api("finish", {});
     setState("completed");
+  });
+
+  $("feedback").addEventListener("submit", async e => {
+    e.preventDefault();
+    const score = Number(new FormData(e.target).get("score"));
+    try {
+      await api("feedback", { score, text: $("fb-text").value });
+      e.target.hidden = true;
+      $("fb-thanks").hidden = false;
+    } catch (err) {
+      showError(err.message);
+    }
   });
 
   // ---- voice -------------------------------------------------------------------------------

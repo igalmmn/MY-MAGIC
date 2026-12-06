@@ -45,6 +45,7 @@
 
   <section class="card">
     <h2>ראיונות</h2>
+    {% if usage.calls %}<p class="muted">עלות Claude עד כה: כ-${{ "%.2f"|format(usage.cost) }} ב-{{ usage.calls }} קריאות (הערכה לפי מחירון; החשבון ב-Claude Console הוא הקובע).</p>{% endif %}
     {% if interviews %}
     <div class="table-wrap">
     <table>
@@ -58,7 +59,9 @@
           <td>{{ iv.department or "—" }}</td>
           <td><span class="status status-{{ iv.status }}">{{ STATUS[iv.status] }}</span>
             {% if iv.id in surveyed %}<span class="chip" title="העובד/ת מילא/ה את השאלון המקדים">שאלון ✓</span>
-            {% elif iv.survey and iv.status == "new" %}<span class="chip muted" title="ממתין לשאלון המקדים">שאלון…</span>{% endif %}</td>
+            {% elif iv.survey and iv.status == "new" %}<span class="chip muted" title="ממתין לשאלון המקדים">שאלון…</span>{% endif %}
+            {% if iv.feedback_score %}<span class="chip" title="דירוג העובד/ת לראיון{{ ': ' ~ iv.feedback_text if iv.feedback_text }}">דירוג {{ iv.feedback_score }}/5{{ " 💬" if iv.feedback_text }}</span>{% endif %}
+            {% if costs.get(iv.id) %}<span class="muted cost" title="עלות משוערת של הקריאות ל-Claude לראיון הזה">${{ "%.2f"|format(costs[iv.id]) }}</span>{% endif %}</td>
           <td>
             {% set link = request.base_url ~ "i/" ~ iv.token %}
             <button type="button" class="link-btn" data-copy="{{ link }}">העתק קישור</button>
