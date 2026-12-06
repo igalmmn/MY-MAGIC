@@ -1070,3 +1070,126 @@ def test_env_file(tmp_path, monkeypatch):
     assert os.environ["ANTHROPIC_API_KEY"] == "sk-test" and os.environ["PA_DEMO"] == "1"
     assert "PA_ADMIN_PASSWORD" not in loaded  # empty values are skipped
     assert run.load_env(tmp_path / "missing") == []
+
+
+# ---- the activity dictionary --------------------------------------------------------------------------
+
+def _activity(i, name, kind="core"):
+    from app.store import Activity
+
+    return Activity(id=i, function_id=1, code=f"{i:02d}", name=name, definition="", kind=kind, status="approved",
+                    source="manager", created_at="")
+
+
+def test_activity_resolve_and_matrix():
+    from app import activities
+    from app.schema import ActivityMatch
+    from app.store import ActivityMap
+
+    profile = demo_profile()  # עדכון הזמנות ב-ERP 7.5, מעקב מול ספקים 5, דוח שבועי למנהל הרכש 2
+    acts = [_activity(1, "קליטת הזמנות"), _activity(2, "מעקב ספקים", "support"), _activity(3, "דוחות", "support")]
+    added = []
+
+    def add(draft):
+        added.append(draft.name)
+        acts.append(_activity(10 + len(added), draft.name, draft.kind))
+        return acts[-1].id
+
+    match = ActivityMatch.model_validate({
+        "assignments": [
+            {"task_name": "עדכון הזמנות ב-ERP", "activities": ["קליטת  הזמנות", "תיקון טעויות"]},
+            {"task_name": "מעקב מול ספקים", "activities": ["מעקב ספקים", "לא במילון"]},
+            {"task_name": "משימה שלא קיימת", "activities": ["דוחות"]},
+        ],
+        "new_activities": [{"name": "תיקון טעויות", "definition": "", "kind": "waste", "examples": []},
+                           {"name": "דוחות", "definition": "", "kind": "support", "examples": []}],
+        "insights": ["הערה"],
+    })
+    mapping = activities.resolve(match, acts[:3], profile, add)
+    assert added == ["תיקון טעויות"]  # an existing name is not added again
+    assert mapping == {"עדכון הזמנות ב-ERP": [1, 11], "מעקב מול ספקים": [2]}
+
+    amap = ActivityMap(interview_id=1, function_id=1, profile_id=5, mapping=mapping, insights=["הערה"], mapped_at="")
+    iv = SimpleNamespace(employee_name="דנה", role_title="מתאמת הזמנות")
+    m = activities.build_matrix(acts, [(iv, amap, profile, False)])
+    row = m.rows[0]
+    assert row.total_hours == 14.5 and row.unmapped == [("דוח שבועי למנהל הרכש", 2)]
+    assert m.totals[1].hours == 3.75 and m.totals[11].hours == 3.75 and m.totals[2].hours == 5
+    assert m.kind_hours == {"core": 3.75, "support": 5, "waste": 3.75}
+    assert round(row.share(2)) == 34 and [a.id for a in m.used] == [1, 2, 11]
+    assert m.totals[1].remote_ok == 3.75 and m.totals[2].partial == 5
+    csv_text = activities.to_csv(m).decode("utf-8-sig")
+    assert "01 קליטת הזמנות" in csv_text and "26%" in csv_text and "בזבוז" in csv_text
+
+
+def test_activities_from_baseline_and_sources_without_names():
+    from app import activities, baseline
+
+    people = baseline.read("a.xlsx", analysis_xlsx()).people
+    drafts = activities.from_baseline(people, existing=["ממשק מול  הלקוח"])
+    names = [d.name for d in drafts]
+    assert names[:2] == ["יצוא לאירופה", "ניהול לקוח מרכזי"]  # the biggest share of the job first
+    assert "ממשק מול הלקוח" not in names and "דוחות" in names and "עמודה 10" not in names
+    export = next(d for d in drafts if d.name == "יצוא לאירופה")
+    assert "הכנת מסמכי יצוא" in export.definition
+
+    text = activities.sources_text([("מתאמת הזמנות", demo_profile())], people)
+    assert '<task name="עדכון הזמנות ב-ERP" hours_per_week="7.5">' in text and 'share="70%"' in text
+    assert not any(p.name in text for p in people)
+
+
+def test_function_flow(client):
+    analyzed_interview(client)  # interview 1: דנה, department רכש
+    assert "/functions" in client.get("/").text
+    assert "+ רכש" in client.get("/functions").text  # the department is suggested
+    r = client.post("/functions", data={"name": "רכש"}, follow_redirects=False)
+    assert r.headers["location"] == "/functions/1"
+    page = client.get("/functions/1").text
+    assert "שייך 1 ראיונות" in page  # joined by its department
+
+    # Claude proposes activities from the interview (demo: a task with no word in the dictionary is an activity)
+    client.post("/functions/1/activities", data={"name": "מעקב ספקים", "definition": "", "kind": "support"})
+    assert client.post("/functions/1/activities", data={"name": "מעקב  ספקים"}).status_code == 409
+    r = client.post("/functions/1/propose", follow_redirects=False)
+    assert r.headers["location"].startswith("/functions/1?added=2")
+    page = client.get("/functions/1").text
+    assert "עדכון הזמנות ב-ERP" in page and "ממתינה" in page and "דוח שבועי" in page
+
+    # the analysis' task names
+    files = {"file": ("analysis.xlsx", analysis_xlsx(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    client.post("/baseline", files=files)
+    assert "1|role|ראש צוות" in client.get("/functions/1").text
+    r = client.post("/functions/1/from-baseline", data={"group": "1|role|ראש צוות"}, follow_redirects=False)
+    assert r.headers["location"].startswith("/functions/1?added=2")  # ניהול לקוח מרכזי, דוחות
+    assert client.post("/functions/1/from-baseline", data={"group": ""}).status_code == 400
+    client.post("/functions/1/approve-all")
+    assert "ממתינה ·" not in client.get("/functions/1").text
+
+    # map the interview: the matrix and the CSV
+    assert client.post("/functions/1/map", follow_redirects=False).status_code == 303
+    page = client.get("/functions/1").text
+    assert "מפת הפעילויות" in page and "52%" in page  # עדכון הזמנות 7.5 of 14.5 hours
+    csv_text = client.get("/functions/1/matrix.csv").content.decode("utf-8-sig")
+    assert "דנה" in csv_text and "52%" in csv_text
+    assert client.post("/functions/1/map").status_code == 400  # nothing left to map
+
+    # merge "דוחות" (from the analysis) into the activity the weekly report was mapped to
+    page = client.get("/functions/1").text
+    ids = {s.split("<strong>")[1].split("<")[0]: int(s.split('"')[0]) for s in page.split('<tr id="a')[1:]}
+    report_id, reports_id = ids["דוח שבועי למנהל הרכש"], ids["דוחות"]
+    client.post(f"/functions/1/activities/{report_id}/delete", data={"merge_into": str(reports_id)})
+    page = client.get("/functions/1").text
+    assert "דוח שבועי למנהל הרכש</strong>" not in page and "לא משויך:" not in page
+    client.post(f"/functions/1/activities/{reports_id}", data={"name": "דוחות להנהלה", "definition": "", "kind": "support"})
+    assert "דוחות להנהלה" in client.get("/functions/1/matrix.csv").content.decode("utf-8-sig")
+    client.post(f"/functions/1/activities/{reports_id}/delete", data={"merge_into": ""})
+    assert "לא משויך: דוח שבועי למנהל הרכש" in client.get("/functions/1").text
+
+    # a second function takes the interview over; deleting a function keeps the interviews
+    client.post("/functions", data={"name": "לוגיסטיקה"})
+    assert "יעבור לכאן" in client.get("/functions/2").text
+    client.post("/functions/2/members", data={"interview_ids": ["1"]})
+    assert "שייך 1 ראיונות" in client.get("/functions/2").text and "עוד לא שויך" not in client.get("/functions/1").text
+    client.post("/functions/2/members/1/remove")
+    client.post("/functions/1/delete")
+    assert "/functions/1\"" not in client.get("/functions").text and client.get("/interviews/1/report").status_code == 200

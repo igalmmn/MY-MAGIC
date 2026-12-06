@@ -112,11 +112,35 @@ CREATE TABLE IF NOT EXISTS baseline_people (   -- one person of that analysis, a
     match_profile_id INTEGER,       -- the profile version that mapping was made for
     matched_at TEXT
 );
+CREATE TABLE IF NOT EXISTS functions (   -- a function of the organization (e.g. supply chain), with its own activity dictionary
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS activities (  -- the activity dictionary: one shared list of activities per function
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    function_id INTEGER NOT NULL REFERENCES functions(id),
+    code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    definition TEXT NOT NULL,
+    kind TEXT NOT NULL,              -- core | support | waste
+    status TEXT NOT NULL,            -- approved | proposed (by Claude or from the analysis, waiting for the manager)
+    source TEXT NOT NULL,            -- where it came from: manager | analysis | claude | mapping
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS activity_maps (  -- an interview of the function, and its tasks mapped to the dictionary
+    interview_id INTEGER PRIMARY KEY REFERENCES interviews(id),
+    function_id INTEGER NOT NULL REFERENCES functions(id),
+    profile_id INTEGER,              -- the profile version the mapping was made for; NULL = not mapped yet
+    map_json TEXT NOT NULL,          -- {task name: [activity ids]}
+    insights_json TEXT NOT NULL,
+    mapped_at TEXT
+);
 CREATE TABLE IF NOT EXISTS api_usage (    -- tokens and estimated cost of every Claude call
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     interview_id INTEGER REFERENCES interviews(id),
     role_id INTEGER REFERENCES roles(id),
-    kind TEXT NOT NULL,              -- interview | synthesize | revise | match_log | consolidate | match_baseline
+    kind TEXT NOT NULL,              -- interview | synthesize | revise | match_log | consolidate | match_baseline | propose_activities | map_activities
     model TEXT NOT NULL,
     input_tokens INTEGER NOT NULL,
     output_tokens INTEGER NOT NULL,
@@ -475,6 +499,115 @@ class Store:
             self._db.execute("DELETE FROM baseline_imports WHERE id = ?", (import_id,))
             self._db.commit()
 
+    # functions and their activity dictionaries
+    def create_function(self, name: str) -> int:
+        return self._write("INSERT INTO functions (name, created_at) VALUES (?, ?)", (name, _now()))
+
+    def functions(self) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._db.execute("SELECT * FROM functions ORDER BY name").fetchall()]
+
+    def get_function(self, function_id: int) -> dict | None:
+        row = self._one("SELECT * FROM functions WHERE id = ?", (function_id,))
+        return dict(row) if row else None
+
+    def rename_function(self, function_id: int, name: str) -> None:
+        self._write("UPDATE functions SET name = ? WHERE id = ?", (name, function_id))
+
+    def delete_function(self, function_id: int) -> None:
+        with self._lock:
+            for table in ("activity_maps", "activities"):
+                self._db.execute(f"DELETE FROM {table} WHERE function_id = ?", (function_id,))
+            self._db.execute("DELETE FROM functions WHERE id = ?", (function_id,))
+            self._db.commit()
+
+    def activities(self, function_id: int) -> list["Activity"]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM activities WHERE function_id = ? ORDER BY code, id", (function_id,)
+            ).fetchall()
+        return [Activity(**dict(r)) for r in rows]
+
+    def add_activity(self, function_id: int, name: str, definition: str, kind: str, status: str, source: str) -> int:
+        with self._lock:
+            codes = [r[0] for r in self._db.execute("SELECT code FROM activities WHERE function_id = ?", (function_id,))]
+            code = f"{max([int(c) for c in codes if c.isdigit()] or [0]) + 1:02d}"
+            cur = self._db.execute(
+                "INSERT INTO activities (function_id, code, name, definition, kind, status, source, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (function_id, code, name, definition, kind, status, source, _now()),
+            )
+            self._db.commit()
+            return cur.lastrowid
+
+    def update_activity(self, activity_id: int, **fields) -> None:
+        allowed = {k: v for k, v in fields.items() if k in ("name", "definition", "kind", "status")}
+        if allowed:
+            sets = ", ".join(f"{k} = ?" for k in allowed)
+            self._write(f"UPDATE activities SET {sets} WHERE id = ?", (*allowed.values(), activity_id))
+
+    def approve_all_activities(self, function_id: int) -> None:
+        self._write("UPDATE activities SET status = 'approved' WHERE function_id = ?", (function_id,))
+
+    def delete_activity(self, activity_id: int, merge_into: int | None = None) -> None:
+        """Removes an activity; tasks mapped to it move to merge_into, or become unmapped."""
+        row = self._one("SELECT function_id FROM activities WHERE id = ?", (activity_id,))
+        if row is None:
+            return
+        with self._lock:
+            maps = self._db.execute(
+                "SELECT interview_id, map_json FROM activity_maps WHERE function_id = ?", (row["function_id"],)
+            ).fetchall()
+            for m in maps:
+                mapping = json.loads(m["map_json"])
+                for task, ids in mapping.items():
+                    if activity_id in ids:
+                        ids = [merge_into if i == activity_id else i for i in ids if merge_into or i != activity_id]
+                        mapping[task] = list(dict.fromkeys(ids))
+                self._db.execute(
+                    "UPDATE activity_maps SET map_json = ? WHERE interview_id = ?",
+                    (json.dumps(mapping, ensure_ascii=False), m["interview_id"]),
+                )
+            self._db.execute("DELETE FROM activities WHERE id = ?", (activity_id,))
+            self._db.commit()
+
+    def function_members(self, function_id: int) -> list["ActivityMap"]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM activity_maps WHERE function_id = ? ORDER BY interview_id", (function_id,)
+            ).fetchall()
+        return [ActivityMap.from_row(r) for r in rows]
+
+    def member_functions(self) -> dict[int, int]:
+        """interview id -> the function it belongs to"""
+        with self._lock:
+            return {r[0]: r[1] for r in self._db.execute("SELECT interview_id, function_id FROM activity_maps")}
+
+    def add_function_member(self, function_id: int, interview_id: int) -> None:
+        """An interview belongs to one function; moving it to another drops its mapping."""
+        current = self.member_functions().get(interview_id)
+        if current == function_id:
+            return
+        self._write(
+            "INSERT OR REPLACE INTO activity_maps (interview_id, function_id, profile_id, map_json, insights_json)"
+            " VALUES (?, ?, NULL, '{}', '[]')",
+            (interview_id, function_id),
+        )
+
+    def remove_function_member(self, function_id: int, interview_id: int) -> None:
+        self._write(
+            "DELETE FROM activity_maps WHERE function_id = ? AND interview_id = ?", (function_id, interview_id)
+        )
+
+    def save_activity_map(
+        self, interview_id: int, profile_id: int, mapping: dict[str, list[int]], insights: list[str]
+    ) -> None:
+        self._write(
+            "UPDATE activity_maps SET profile_id = ?, map_json = ?, insights_json = ?, mapped_at = ? WHERE interview_id = ?",
+            (profile_id, json.dumps(mapping, ensure_ascii=False), json.dumps(insights, ensure_ascii=False), _now(),
+             interview_id),
+        )
+
     # roles consolidated from several interviews
     def create_role(self, title: str, department: str, interview_ids: list[int]) -> int:
         role_id = self._write(
@@ -581,6 +714,40 @@ class Approval:
     profile_id: int
     role: str
     created_at: str
+
+
+@dataclass
+class Activity:
+    id: int
+    function_id: int
+    code: str
+    name: str
+    definition: str
+    kind: str
+    status: str
+    source: str
+    created_at: str
+
+
+@dataclass
+class ActivityMap:
+    interview_id: int
+    function_id: int
+    profile_id: int | None
+    mapping: dict[str, list[int]]  # task name -> activity ids
+    insights: list[str]
+    mapped_at: str | None
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> "ActivityMap":
+        return cls(
+            interview_id=row["interview_id"],
+            function_id=row["function_id"],
+            profile_id=row["profile_id"],
+            mapping=json.loads(row["map_json"]),
+            insights=json.loads(row["insights_json"]),
+            mapped_at=row["mapped_at"],
+        )
 
 
 @dataclass

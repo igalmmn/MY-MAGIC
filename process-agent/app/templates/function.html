@@ -1,0 +1,211 @@
+{% extends "base.html" %}
+{% block title %}{{ function.name }} · מילון פעילויות{% endblock %}
+{% block content %}
+{% set proposed = activities|selectattr("status", "equalto", "proposed")|list %}
+{% set rows = matrix.mapped_rows %}
+<main class="page">
+  <header class="page-head">
+    <p class="muted"><a href="/functions">← למילוני הפעילויות</a></p>
+    <h1>{{ function.name }}</h1>
+    <details class="muted"><summary>שינוי שם או מחיקה</summary>
+      <form method="post" action="/functions/{{ function.id }}/rename" class="toolbar">
+        <input name="name" value="{{ function.name }}" aria-label="שם הפונקציה"><button>שמור</button>
+      </form>
+      <form method="post" action="/functions/{{ function.id }}/delete" class="toolbar" onsubmit="return confirm('למחוק את הפונקציה, המילון והשיוכים שלה? הראיונות לא יימחקו.')">
+        <button class="link-btn remove">מחק פונקציה</button>
+      </form>
+    </details>
+  </header>
+
+  <section class="card">
+    <div class="kpis">
+      <div class="kpi"><span class="kpi-num">{{ activities|length }}</span><span>פעילויות במילון{% if proposed %} ({{ proposed|length }} ממתינות){% endif %}</span></div>
+      <div class="kpi"><span class="kpi-num">{{ rows|length }}/{{ members|length }}</span><span>ראיונות משויכים</span></div>
+      <div class="kpi"><span class="kpi-num">{{ "%.0f"|format(matrix.total_hours) }}</span><span>שעות בשבוע בראיונות</span></div>
+      <div class="kpi {{ 'accent' if matrix.kind_hours.waste }}"><span class="kpi-num">{{ "%.0f"|format(matrix.share(matrix.kind_hours.waste)) }}%</span><span>מהזמן בפעילויות בזבוז</span></div>
+    </div>
+  </section>
+
+  <section class="card" id="build">
+    <h2>בניית המילון</h2>
+    <p class="muted">מתחילים מהעמודות של ניתוח העיסוקים, או מבקשים מ-Claude להציע פעילויות מתוך משימות הראיונות (ומהניתוח, אם בוחרים קבוצה). פעילויות שלא הוספת בעצמך נכנסות כ"ממתינות" עד שתאשר/י אותן. גם בשיוך ראיון Claude יכול להציע פעילות חדשה למשימה שאין לה מקום במילון.</p>
+    {% if added >= 0 %}<div class="notice good">נוספו {{ added }} פעילויות ממתינות.{% if not added %} כל המשימות כבר מכוסות במילון.{% endif %}</div>{% endif %}
+    <form method="post" class="toolbar busy-form">
+      <select name="group" aria-label="קבוצה מניתוח העיסוקים">
+        <option value="">{{ "— בלי ניתוח עיסוקים —" if groups else "— לא יובא ניתוח עיסוקים —" }}</option>
+        {% for value, label in groups %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+      </select>
+      {% if groups %}<button formaction="/functions/{{ function.id }}/from-baseline">שמות המשימות מהניתוח</button>{% endif %}
+      <button formaction="/functions/{{ function.id }}/propose" class="{{ 'primary' if not activities }}">Claude יציע פעילויות</button>
+    </form>
+    {% if not groups %}<p class="muted">אפשר לייבא ניתוח עיסוקים ב<a href="/baseline">דף ניתוח העיסוקים</a>.</p>{% endif %}
+  </section>
+
+  <section class="card" id="dictionary">
+    <h2>המילון</h2>
+    <p class="muted">כל שעת עבודה שייכת לפעילות אחת, ולכן ההגדרה אומרת גם מה <em>לא</em> כלול. סוג: <strong>ליבה</strong> – העבודה שהפונקציה קיימת בשבילה; <strong>תמיכה</strong> – נחוצה אבל לא המטרה; <strong>בזבוז</strong> – תיקון טעויות, הקלדה כפולה, רדיפה אחרי תשובות.</p>
+    {% if proposed %}
+    <form method="post" action="/functions/{{ function.id }}/approve-all" class="toolbar"><button>אשר את כל {{ proposed|length }} הממתינות</button></form>
+    {% endif %}
+    {% if activities %}
+    <div class="table-wrap">
+    <table class="activities">
+      <thead><tr><th>#</th><th>פעילות</th><th>סוג</th><th class="num">שעות/שבוע</th><th class="num">% מהפונקציה</th><th class="num">עובדים</th></tr></thead>
+      <tbody>
+      {% for a in activities %}{% set t = matrix.totals[a.id] %}
+        <tr id="a{{ a.id }}" class="{{ 'proposed' if a.status == 'proposed' }}">
+          <td class="muted">{{ a.code }}</td>
+          <td>
+            <strong>{{ a.name }}</strong>
+            {% if a.status == "proposed" %}<span class="chip gap-chip" title="{{ ACTIVITY_SOURCE[a.source] }}">ממתינה · {{ ACTIVITY_SOURCE[a.source] }}</span>{% endif %}
+            {% if a.definition %}<br><span class="muted">{{ a.definition }}</span>{% endif %}
+            {% if t.tasks %}<details class="muted"><summary>{{ t.tasks|length }} משימות בראיונות</summary>
+              <ul class="compact">{% for who, task in t.tasks %}<li>{{ task }} <span class="muted">· {{ who }}</span></li>{% endfor %}</ul></details>{% endif %}
+            <details><summary class="muted">עריכה</summary>
+              <form method="post" action="/functions/{{ function.id }}/activities/{{ a.id }}" class="edit-activity">
+                <input name="name" value="{{ a.name }}" aria-label="שם">
+                <textarea name="definition" rows="2" aria-label="הגדרה" placeholder="מה כלול, ומה לא">{{ a.definition }}</textarea>
+                <select name="kind" aria-label="סוג">{% for k in KIND_ORDER %}<option value="{{ k }}" {{ "selected" if k == a.kind }}>{{ KIND[k] }}</option>{% endfor %}</select>
+                <button>שמור</button>
+                {% if a.status == "proposed" %}<button name="approve" value="1" class="primary">שמור ואשר</button>{% endif %}
+              </form>
+              <form method="post" action="/functions/{{ function.id }}/activities/{{ a.id }}/delete" class="edit-activity" onsubmit="return confirm(this.merge_into.value ? 'לאחד? המשימות של הפעילות יעברו לפעילות שנבחרה.' : 'למחוק? המשימות שלה יישארו בלי שיוך.')">
+                <select name="merge_into" aria-label="איחוד לפעילות אחרת">
+                  <option value="">מחיקה בלי איחוד</option>
+                  {% for b in activities if b.id != a.id %}<option value="{{ b.id }}">איחוד לתוך {{ b.code }} {{ b.name }}</option>{% endfor %}
+                </select>
+                <button class="remove">מחק / אחד</button>
+              </form>
+            </details>
+          </td>
+          <td><span class="chip kind-{{ a.kind }}">{{ KIND[a.kind] }}</span></td>
+          <td class="num">{{ "%.1f"|format(t.hours) if t.hours else "—" }}</td>
+          <td class="num">{{ "%.0f"|format(matrix.share(t.hours)) ~ "%" if t.hours else "—" }}</td>
+          <td class="num">{{ t.people or "—" }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% endif %}
+    <h3>פעילות חדשה</h3>
+    <form method="post" action="/functions/{{ function.id }}/activities" class="edit-activity">
+      <input name="name" required placeholder="שם הפעילות, למשל: קליטת הזמנות לקוח" aria-label="שם">
+      <textarea name="definition" rows="1" placeholder="הגדרה: מה כלול, ומה לא" aria-label="הגדרה"></textarea>
+      <select name="kind" aria-label="סוג">{% for k in KIND_ORDER %}<option value="{{ k }}">{{ KIND[k] }}</option>{% endfor %}</select>
+      <button class="primary">הוסף</button>
+    </form>
+  </section>
+
+  <section class="card" id="people">
+    <h2>ראיונות בפונקציה</h2>
+    <p class="muted">Claude משייך כל משימה מהאפיון לפעילות במילון, לפי התוכן ולא לפי השם. השעות נשארות כפי שדווחו בראיון. משימה שאין לה מקום במילון מקבלת הצעה לפעילות חדשה (ממתינה).</p>
+    {% if members %}
+    {% if to_map %}
+    <form method="post" action="/functions/{{ function.id }}/map" class="toolbar busy-form">
+      <button class="primary">שייך {{ to_map|length }} ראיונות למילון</button>
+      <span class="muted">ראיונות שעוד לא שויכו, או שהאפיון שלהם השתנה מאז.</span>
+    </form>
+    {% endif %}
+    <ul class="member-list">
+      {% for iv, amap, profile, stale, latest in members %}
+      <li>
+        <a href="/interviews/{{ iv.id }}/report">{{ iv.employee_name or "—" }}</a> · {{ iv.role_title }}
+        {% if profile %}<span class="chip">שויך</span>{% if stale %} <span class="chip gap-chip">האפיון השתנה</span>{% endif %}
+        {% elif latest %}<span class="chip muted">עוד לא שויך</span>
+        {% else %}<span class="chip muted">אין אפיון</span>{% endif %}
+        {% if latest %}<form method="post" action="/functions/{{ function.id }}/map" class="inline-form busy-form"><input type="hidden" name="interview_id" value="{{ iv.id }}"><button class="link-btn">{{ "שייך מחדש" if profile else "שייך" }}</button></form>{% endif %}
+        <form method="post" action="/functions/{{ function.id }}/members/{{ iv.id }}/remove" class="inline-form"><button class="link-btn remove">הסר</button></form>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">אין עדיין ראיונות בפונקציה.</p>
+    {% endif %}
+    {% if candidates %}
+    <details {{ "open" if not members }}><summary>צירוף ראיונות מנותחים</summary>
+      <form method="post" action="/functions/{{ function.id }}/members">
+        <ul class="compact plain">
+          {% for iv, other, same_dept in candidates %}
+          <li><label class="check"><input type="checkbox" name="interview_ids" value="{{ iv.id }}" {{ "checked" if same_dept and not other }}>
+            {{ iv.employee_name or "—" }} · {{ iv.role_title }}{% if iv.department %} · {{ iv.department }}{% endif %}
+            {% if other %}<span class="muted">(כעת ב{{ other }}; יעבור לכאן)</span>{% endif %}</label></li>
+          {% endfor %}
+        </ul>
+        <button>צרף</button>
+      </form>
+    </details>
+    {% endif %}
+  </section>
+
+  {% if rows %}
+  <section class="card" id="matrix">
+    <h2>מפת הפעילויות</h2>
+    <p class="muted">אחוז מהשעות שכל עובד/ת דיווח/ה בראיון, לכל פעילות. משימה ששויכה לכמה פעילויות מתחלקת ביניהן שווה בשווה. <a href="/functions/{{ function.id }}/matrix.csv">הורדה ל-Excel (CSV)</a></p>
+    <div class="table-wrap">
+    <table class="heat">
+      <thead><tr><th>עובד/ת</th><th class="num">ש'/שבוע</th>
+        {% for a in matrix.used %}<th class="num" title="{{ a.name }}"><span class="muted">{{ a.code }}</span><br>{{ a.name|truncate(22, true, "…", 0) }}</th>{% endfor %}
+        {% if matrix.unmapped_hours %}<th class="num">לא משויך</th>{% endif %}</tr></thead>
+      <tbody>
+      {% for r in rows %}
+        <tr><td>{{ r.interview.employee_name or "—" }}<br><span class="muted">{{ r.interview.role_title }}</span>{% if r.stale %} <span class="chip gap-chip">השתנה</span>{% endif %}</td>
+          <td class="num">{{ "%.1f"|format(r.total_hours) }}</td>
+          {% for a in matrix.used %}{% set s = r.share(a.id) %}
+          <td class="num" {% if s %}style="background: rgba(47,111,219,{{ '%.2f'|format(0.08 + 0.6 * s / 100) }})" title="{{ '%.1f'|format(r.hours[a.id]) }} ש'/שבוע"{% endif %}>{{ "%.0f"|format(s) ~ "%" if s else "" }}</td>
+          {% endfor %}
+          {% if matrix.unmapped_hours %}<td class="num">{{ "%.0f"|format(100 * r.unmapped_hours / r.total_hours) ~ "%" if r.unmapped_hours and r.total_hours else "" }}</td>{% endif %}
+        </tr>
+      {% endfor %}
+      </tbody>
+      <tfoot><tr><th>סה"כ ש'/שבוע</th><th class="num">{{ "%.0f"|format(matrix.total_hours) }}</th>
+        {% for a in matrix.used %}<th class="num">{{ "%.1f"|format(matrix.totals[a.id].hours) }}</th>{% endfor %}
+        {% if matrix.unmapped_hours %}<th class="num">{{ "%.1f"|format(matrix.unmapped_hours) }}</th>{% endif %}</tr></tfoot>
+    </table>
+    </div>
+  </section>
+
+  <section class="card two-col">
+    <div>
+      <h2>לפי סוג</h2>
+      <div class="loc-bar">{% for k in KIND_ORDER if matrix.kind_hours[k] %}<span class="kind-{{ k }}" style="width: {{ '%.1f'|format(matrix.share(matrix.kind_hours[k])) }}%" title="{{ KIND[k] }}"></span>{% endfor %}</div>
+      <ul class="compact">{% for k in KIND_ORDER %}<li><span class="chip kind-{{ k }}">{{ KIND[k] }}</span> {{ "%.1f"|format(matrix.kind_hours[k]) }} ש'/שבוע · {{ "%.0f"|format(matrix.share(matrix.kind_hours[k])) }}%</li>{% endfor %}
+        {% if matrix.unmapped_hours %}<li><span class="chip muted">לא משויך</span> {{ "%.1f"|format(matrix.unmapped_hours) }} ש'/שבוע</li>{% endif %}</ul>
+    </div>
+    <div>
+      <h2>הפעילויות הגדולות</h2>
+      <table class="compare">
+        <thead><tr><th>פעילות</th><th class="num">ש'/שבוע</th><th class="num" title="לפי מה שהעובדים תיארו בראיון">אפשר מאתר אחר</th></tr></thead>
+        <tbody>{% for t in matrix.by_hours[:8] if t.hours %}
+          <tr><td><a href="#a{{ t.activity.id }}">{{ t.activity.name }}</a></td><td class="num">{{ "%.1f"|format(t.hours) }}</td>
+            <td class="num">{{ "%.0f"|format(100 * t.remote_ok / t.hours) ~ "%" if t.remote_ok else "—" }}{% if t.partial %} <span class="muted">(+{{ "%.0f"|format(100 * t.partial / t.hours) }}% חלקית)</span>{% endif %}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </div>
+  </section>
+
+  {% set notes = rows|selectattr("insights")|list %}
+  {% set loose = rows|selectattr("unmapped")|list %}
+  {% if notes or loose %}
+  <section class="card">
+    <h2>הערות מהשיוך</h2>
+    {% for r in rows if r.insights or r.unmapped %}
+      <h3>{{ r.interview.employee_name or r.interview.role_title }}</h3>
+      <ul class="compact">
+        {% for i in r.insights %}<li>{{ i }}</li>{% endfor %}
+        {% for name, hours in r.unmapped %}<li>לא משויך: {{ name }} <span class="muted">({{ "%.1f"|format(hours) }} ש'/שבוע)</span></li>{% endfor %}
+      </ul>
+    {% endfor %}
+  </section>
+  {% endif %}
+  {% endif %}
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.querySelectorAll(".busy-form").forEach(f => f.addEventListener("submit", e => {
+    const b = e.submitter || f.querySelector("button");
+    setTimeout(() => { b.disabled = true; b.textContent = "עובד… (עם Claude עד דקה לכל ראיון)"; });
+  }));
+</script>
+{% endblock %}

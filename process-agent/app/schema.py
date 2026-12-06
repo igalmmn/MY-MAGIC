@@ -243,3 +243,41 @@ class BaselineMatch(BaseModel):
     insights: List[str] = Field(
         description="Findings from comparing the analysis with the interview, each a short Hebrew sentence for a manager"
     )
+
+
+# ---- the activity dictionary of a function: one shared list of activities, every interview mapped to it --------
+
+ActivityKind = Literal["core", "support", "waste"]
+
+
+class ActivityDraft(BaseModel):
+    name: str = Field(description="Short activity name in Hebrew, a verb phrase that fits every employee's wording")
+    definition: str = Field(
+        description="One or two sentences: what the activity includes, and what it does not (the neighbouring activity)"
+    )
+    kind: ActivityKind = Field(
+        description="core (the work the function exists for), support (needed but not the purpose: reports, "
+        "coordination), waste (rework, chasing, duplicate entry, fixing errors)"
+    )
+    examples: List[str] = Field(description="Task names from the sources, exactly as given, that this activity covers")
+
+
+class ActivityProposal(BaseModel):
+    activities: List[ActivityDraft] = Field(description="The activities to add to the dictionary")
+    notes: List[str] = Field(description="Short Hebrew notes for the manager: merges made, borderline cases")
+
+
+class TaskActivities(BaseModel):
+    task_name: str = Field(description="Name of a task, exactly as in the profile")
+    activities: List[str] = Field(
+        description="Names of the activities, exactly as in the dictionary or in new_activities, that this task is; "
+        "usually one, more only when the task plainly spans several"
+    )
+
+
+class ActivityMatch(BaseModel):
+    assignments: List[TaskActivities] = Field(description="One entry per task of the profile")
+    new_activities: List[ActivityDraft] = Field(
+        description="Activities to propose for tasks that fit no activity of the dictionary; empty when all fit"
+    )
+    insights: List[str] = Field(description="Short Hebrew notes for the manager about this mapping, at most 4")

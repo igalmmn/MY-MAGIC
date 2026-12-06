@@ -16,6 +16,9 @@ from . import prompts
 from .config import Settings
 from .schema import (
     ActionRef,
+    ActivityDraft,
+    ActivityMatch,
+    ActivityProposal,
     Consolidation,
     BaselineMatch,
     BaselineTaskMatch,
@@ -23,6 +26,7 @@ from .schema import (
     RoleProfile,
     SystemMapping,
     TaskActions,
+    TaskActivities,
     TaskMapping,
     TaskVariant,
 )
@@ -109,6 +113,10 @@ class LLM(Protocol):
     def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile: ...
 
     def match_baseline(self, baseline_text: str, profile: RoleProfile) -> BaselineMatch: ...
+
+    def propose_activities(self, function_name: str, dictionary_text: str, sources_text: str) -> ActivityProposal: ...
+
+    def map_activities(self, dictionary_text: str, profile: RoleProfile) -> ActivityMatch: ...
 
     def consolidate(
         self, role_title: str, department: str, sources: list[tuple[str, RoleProfile, bool]]
@@ -198,6 +206,14 @@ class AnthropicLLM:
     def match_baseline(self, baseline_text: str, profile: RoleProfile) -> BaselineMatch:
         request = prompts.baseline_match_request(baseline_text, profile.model_dump_json(indent=1))
         return self._profile_call(prompts.BASELINE_MATCH_SYSTEM, request, "להשוות לניתוח העיסוקים", BaselineMatch)
+
+    def propose_activities(self, function_name: str, dictionary_text: str, sources_text: str) -> ActivityProposal:
+        request = prompts.activity_propose_request(function_name, dictionary_text, sources_text)
+        return self._profile_call(prompts.ACTIVITY_PROPOSE_SYSTEM, request, "להציע פעילויות", ActivityProposal)
+
+    def map_activities(self, dictionary_text: str, profile: RoleProfile) -> ActivityMatch:
+        request = prompts.activity_map_request(dictionary_text, profile.model_dump_json(indent=1))
+        return self._profile_call(prompts.ACTIVITY_MAP_SYSTEM, request, "לשייך לפעילויות", ActivityMatch)
 
     def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile:
         request = prompts.revision_request(context, profile.model_dump_json(indent=1), feedback)
@@ -291,14 +307,42 @@ class DemoLLM:
     def match_baseline(self, baseline_text: str, profile: RoleProfile) -> BaselineMatch:
         # Scripted stand-in: a task of the sheet matches the profile's tasks that share a word with it.
         names = re.findall(r'<task name="([^"]*)">', baseline_text)
-        common = {"מול", "של", "עם", "את", "לפי", "עבור", "בין"}
-        words = lambda text: {w for w in re.split(r"[\s\-–/\\,]+", text) if len(w) > 2 and w not in common}
+        words = _demo_words
         return BaselineMatch(
             matches=[
                 BaselineTaskMatch(baseline_task=n, profile_tasks=[t.name for t in profile.tasks if words(n) & words(t.name)])
                 for n in names
             ],
             insights=["(הדגמה) השיוך נעשה לפי מילים משותפות בשמות המשימות, בלי Claude."],
+        )
+
+    def propose_activities(self, function_name: str, dictionary_text: str, sources_text: str) -> ActivityProposal:
+        # Scripted stand-in: every task name of the sources that shares no word with the dictionary is an activity.
+        known = [n for n in re.findall(r'<activity name="([^"]*)"', dictionary_text)]
+        drafts: dict[str, ActivityDraft] = {}
+        for name in re.findall(r'<task name="([^"]*)"', sources_text):
+            if any(_demo_words(name) & _demo_words(k) for k in known + list(drafts)):
+                continue
+            drafts[name] = ActivityDraft(name=name, definition=f"כל העבודה של {name}.", kind="core", examples=[name])
+        return ActivityProposal(
+            activities=list(drafts.values()),
+            notes=["(הדגמה) כל משימה בלי מילה משותפת עם המילון הפכה לפעילות, בלי Claude."],
+        )
+
+    def map_activities(self, dictionary_text: str, profile: RoleProfile) -> ActivityMatch:
+        # Scripted stand-in: a task belongs to the activities that share a word with it; otherwise a new activity.
+        known = re.findall(r'<activity name="([^"]*)"', dictionary_text)
+        assignments, new = [], []
+        for t in profile.tasks:
+            hits = [k for k in known if _demo_words(k) & _demo_words(t.name)]
+            if not hits:
+                new.append(ActivityDraft(name=t.name, definition=f"כל העבודה של {t.name}.", kind="core", examples=[t.name]))
+                hits = [t.name]
+            assignments.append(TaskActivities(task_name=t.name, activities=hits))
+        return ActivityMatch(
+            assignments=assignments,
+            new_activities=new,
+            insights=["(הדגמה) השיוך נעשה לפי מילים משותפות בשמות, בלי Claude."],
         )
 
     def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile:
@@ -342,6 +386,11 @@ class DemoLLM:
                 }
             ],
         )
+
+
+def _demo_words(text: str) -> set[str]:
+    common = {"מול", "של", "עם", "את", "לפי", "עבור", "בין"}
+    return {w for w in re.split(r"[\s\-–/\\,]+", text) if len(w) > 2 and w not in common}
 
 
 DEMO_VARIANTS = [1.0, 1.6, 0.6]  # hour multipliers, so demo interviews of one role differ

@@ -302,3 +302,27 @@ tr.gap td { background: #fff7e6; }
 .clip { max-width: 280px; font-size: .9rem; }
 .warn-text { color: var(--warn); font-weight: 600; }
 .link-form select { width: auto; max-width: 220px; }
+
+/* activity dictionary */
+.kind-core { background: #e5f4e4; color: var(--good); }
+.kind-support { background: #f0efec; color: var(--muted); }
+.kind-waste { background: #fbebeb; color: var(--bad); }
+.loc-bar .kind-core { background: var(--good); }
+.loc-bar .kind-support { background: #b9b8b1; }
+.loc-bar .kind-waste { background: var(--bad); }
+.activities tr.proposed td { background: #fffaf0; }
+.activities details { margin-top: 4px; font-size: .9rem; }
+.edit-activity { display: grid; grid-template-columns: 2fr 3fr auto auto auto; gap: 8px; align-items: start; margin: 8px 0; }
+.edit-activity input, .edit-activity textarea, .edit-activity select { margin: 0; }
+.edit-activity select { font: inherit; padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.edit-activity:has(> select:first-child) { grid-template-columns: 1fr auto; }
+.member-list { padding-inline-start: 18px; }
+.member-list li { margin-bottom: 6px; }
+ul.plain { list-style: none; padding: 0; }
+ul.plain .check { margin: 4px 0; }
+.heat th, .heat td { white-space: nowrap; }
+.heat thead th { font-size: .82rem; vertical-align: bottom; }
+.heat td.num, .heat th.num { text-align: center; }
+.heat tfoot th { border-top: 2px solid var(--line); }
+#build select { font: inherit; padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; max-width: 100%; }
+@media (max-width: 720px) { .edit-activity { grid-template-columns: 1fr; } }

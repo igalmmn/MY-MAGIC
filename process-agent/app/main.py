@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
-from . import baseline, consolidate, editing, erp_log, org, prompts, report, speech, survey
+from . import activities, baseline, consolidate, editing, erp_log, org, prompts, report, speech, survey
 from .config import Settings
 from .llm import LLM, LLMError, make_llm
 from .store import Interview, Role, Store
@@ -61,6 +61,9 @@ def create_app(
         LOCATION_ORDER=report.LOCATION_ORDER,
         driver_line=editing.driver_line,
         GAP_POINTS=baseline.GAP_POINTS,
+        KIND=activities.KIND,
+        KIND_ORDER=activities.KIND_ORDER,
+        ACTIVITY_SOURCE=activities.SOURCE,
         REPETITIVE_LABEL=survey.REPETITIVE,
         report_line=editing.report_line,
         demo=settings.demo,
@@ -578,6 +581,258 @@ def create_app(
             match = llm.match_baseline(baseline.to_text(row.person), version.profile)
         store.save_baseline_match(row.id, version.id, match)
         return RedirectResponse(f"/baseline/{row.id}", status_code=303)
+
+    # ---- functions: an activity dictionary per function, and every interview mapped to it ----------
+    def function_or_404(function_id: int) -> dict:
+        found = store.get_function(function_id)
+        if not found:
+            raise HTTPException(404, "הפונקציה לא נמצאה")
+        return found
+
+    def activity_or_404(function_id: int, activity_id: int):
+        found = next((a for a in store.activities(function_id) if a.id == activity_id), None)
+        if not found:
+            raise HTTPException(404, "הפעילות לא נמצאה")
+        return found
+
+    def baseline_groups() -> list[tuple[str, str]]:
+        """Groups of people of the imported analyses to build a dictionary from: (value, label)."""
+        groups = []
+        people = store.baseline_people()
+        for imp in store.baseline_imports():
+            mine = [r.person for r in people if r.import_id == imp["id"]]
+            groups.append((f"{imp['id']}|all|", f"{imp['filename']}: כל העובדים ({len(mine)})"))
+            for kind, label in (("department", "מחלקה"), ("role", "תפקיד")):
+                for value in sorted({getattr(p, kind) for p in mine if getattr(p, kind)}):
+                    n = sum(1 for p in mine if getattr(p, kind) == value)
+                    groups.append((f"{imp['id']}|{kind}|{value}", f"{imp['filename']}: {label} {value} ({n})"))
+        return groups
+
+    def baseline_group(value: str) -> list[baseline.BaselinePerson]:
+        import_id, kind, wanted = (value.split("|", 2) + ["", ""])[:3]
+        if not import_id.isdigit():
+            return []
+        people = [r.person for r in store.baseline_people() if r.import_id == int(import_id)]
+        if kind in ("department", "role"):
+            people = [p for p in people if getattr(p, kind) == wanted]
+        return people
+
+    def function_members(function_id: int) -> list[tuple]:
+        """(interview, mapping, the profile it was mapped on, stale, latest version) for each member."""
+        out = []
+        for amap in store.function_members(function_id):
+            iv = store.get_interview(amap.interview_id)
+            if iv is None:
+                continue
+            latest = store.latest_version(iv.id)
+            mapped = store.get_version(amap.profile_id) if amap.profile_id else None
+            stale = bool(mapped and latest and latest.id != mapped.id)
+            out.append((iv, amap, mapped.profile if mapped else None, stale, latest))
+        return out
+
+    def add_drafts(function_id: int, drafts, source: str) -> int:
+        known = {activities.key(a.name) for a in store.activities(function_id)}
+        added = 0
+        for d in drafts:
+            if d.name.strip() and activities.key(d.name) not in known:
+                store.add_activity(function_id, d.name.strip(), d.definition.strip(), d.kind, "proposed", source)
+                known.add(activities.key(d.name))
+                added += 1
+        return added
+
+    @app.get("/functions", response_class=HTMLResponse, dependencies=[Depends(admin)])
+    def functions_page(request: Request):
+        rows = []
+        for f in store.functions():
+            acts = store.activities(f["id"])
+            members = store.function_members(f["id"])
+            rows.append({
+                "function": f,
+                "activities": len(acts),
+                "proposed": sum(1 for a in acts if a.status == "proposed"),
+                "members": len(members),
+                "mapped": sum(1 for m in members if m.profile_id),
+            })
+        taken = {org.norm(f["name"]) for f in store.functions()}
+        departments = [iv.department for iv in store.list_interviews() if iv.department.strip()]
+        departments += [r.person.department for r in store.baseline_people() if r.person.department.strip()]
+        suggestions = sorted({d.strip() for d in departments if org.norm(d) not in taken})
+        return templates.TemplateResponse(request, "functions.html", {"rows": rows, "suggestions": suggestions})
+
+    @app.post("/functions", dependencies=[Depends(admin)])
+    def create_function(name: str = Form(...)):
+        name = " ".join(name.split())
+        if not name:
+            raise HTTPException(400, "צריך שם לפונקציה")
+        function_id = store.create_function(name)
+        # interviews of a department with the function's name join it
+        member_of = store.member_functions()
+        for iv in store.list_interviews():
+            if iv.status in PROFILE_STATUSES and iv.id not in member_of and org.norm(iv.department) == org.norm(name):
+                store.add_function_member(function_id, iv.id)
+        return RedirectResponse(f"/functions/{function_id}", status_code=303)
+
+    @app.get("/functions/{function_id}", response_class=HTMLResponse, dependencies=[Depends(admin)])
+    def function_page(request: Request, function_id: int, added: int = -1):
+        func = function_or_404(function_id)
+        acts = store.activities(function_id)
+        members = function_members(function_id)
+        matrix = activities.build_matrix(acts, [(iv, m, p, stale) for iv, m, p, stale, _ in members])
+        member_of = store.member_functions()
+        names = {f["id"]: f["name"] for f in store.functions()}
+        candidates = [
+            (iv, names.get(member_of.get(iv.id)), org.norm(iv.department) == org.norm(func["name"]))
+            for iv in store.list_interviews()
+            if iv.status in PROFILE_STATUSES and member_of.get(iv.id) != function_id
+        ]
+        return templates.TemplateResponse(
+            request,
+            "function.html",
+            {
+                "function": func,
+                "activities": acts,
+                "matrix": matrix,
+                "members": members,
+                "candidates": candidates,
+                "groups": baseline_groups(),
+                "to_map": [iv.id for iv, m, p, stale, latest in members if latest and (p is None or stale)],
+                "added": added,
+            },
+        )
+
+    @app.post("/functions/{function_id}/rename", dependencies=[Depends(admin)])
+    def rename_function(function_id: int, name: str = Form(...)):
+        function_or_404(function_id)
+        if " ".join(name.split()):
+            store.rename_function(function_id, " ".join(name.split()))
+        return RedirectResponse(f"/functions/{function_id}", status_code=303)
+
+    @app.post("/functions/{function_id}/delete", dependencies=[Depends(admin)])
+    def delete_function(function_id: int):
+        function_or_404(function_id)
+        store.delete_function(function_id)
+        return RedirectResponse("/functions", status_code=303)
+
+    @app.post("/functions/{function_id}/members", dependencies=[Depends(admin)])
+    async def add_function_members(request: Request, function_id: int):
+        function_or_404(function_id)
+        form = await request.form()
+        for x in form.getlist("interview_ids"):
+            iv = store.get_interview(int(x)) if str(x).isdigit() else None
+            if iv and iv.status in PROFILE_STATUSES:
+                store.add_function_member(function_id, iv.id)
+        return RedirectResponse(f"/functions/{function_id}#people", status_code=303)
+
+    @app.post("/functions/{function_id}/members/{interview_id}/remove", dependencies=[Depends(admin)])
+    def remove_function_member(function_id: int, interview_id: int):
+        store.remove_function_member(function_id, interview_id)
+        return RedirectResponse(f"/functions/{function_id}#people", status_code=303)
+
+    @app.post("/functions/{function_id}/activities", dependencies=[Depends(admin)])
+    def add_activity(
+        function_id: int, name: str = Form(...), definition: str = Form(""), kind: str = Form("core")
+    ):
+        function_or_404(function_id)
+        name = " ".join(name.split())
+        if not name or kind not in activities.KIND:
+            raise HTTPException(400, "צריך שם וסוג פעילות")
+        if any(activities.key(a.name) == activities.key(name) for a in store.activities(function_id)):
+            raise HTTPException(409, "כבר יש פעילות בשם הזה")
+        store.add_activity(function_id, name, definition.strip(), kind, "approved", "manager")
+        return RedirectResponse(f"/functions/{function_id}#dictionary", status_code=303)
+
+    @app.post("/functions/{function_id}/activities/{activity_id}", dependencies=[Depends(admin)])
+    def edit_activity(
+        function_id: int,
+        activity_id: int,
+        name: str = Form(...),
+        definition: str = Form(""),
+        kind: str = Form("core"),
+        approve: str = Form(""),
+    ):
+        act = activity_or_404(function_id, activity_id)
+        name = " ".join(name.split()) or act.name
+        clash = any(a.id != act.id and activities.key(a.name) == activities.key(name) for a in store.activities(function_id))
+        if clash:
+            raise HTTPException(409, "כבר יש פעילות בשם הזה. אפשר לאחד אותן במקום.")
+        fields = {"name": name, "definition": definition.strip(), "kind": kind if kind in activities.KIND else act.kind}
+        if approve:
+            fields["status"] = "approved"
+        store.update_activity(act.id, **fields)
+        return RedirectResponse(f"/functions/{function_id}#a{act.id}", status_code=303)
+
+    @app.post("/functions/{function_id}/activities/{activity_id}/delete", dependencies=[Depends(admin)])
+    def delete_activity(function_id: int, activity_id: int, merge_into: str = Form("")):
+        act = activity_or_404(function_id, activity_id)
+        target = activity_or_404(function_id, int(merge_into)) if merge_into.isdigit() else None
+        if target and target.id == act.id:
+            target = None
+        store.delete_activity(act.id, target.id if target else None)
+        return RedirectResponse(f"/functions/{function_id}#dictionary", status_code=303)
+
+    @app.post("/functions/{function_id}/approve-all", dependencies=[Depends(admin)])
+    def approve_all_activities(function_id: int):
+        function_or_404(function_id)
+        store.approve_all_activities(function_id)
+        return RedirectResponse(f"/functions/{function_id}#dictionary", status_code=303)
+
+    @app.post("/functions/{function_id}/from-baseline", dependencies=[Depends(admin)])
+    def activities_from_baseline(function_id: int, group: str = Form("")):
+        function_or_404(function_id)
+        people = baseline_group(group)
+        if not people:
+            raise HTTPException(400, "בחרו קבוצה מניתוח עיסוקים שיובא")
+        existing = [a.name for a in store.activities(function_id)]
+        added = add_drafts(function_id, activities.from_baseline(people, existing), "analysis")
+        return RedirectResponse(f"/functions/{function_id}?added={added}#dictionary", status_code=303)
+
+    @app.post("/functions/{function_id}/propose", dependencies=[Depends(admin)])
+    def propose_activities(function_id: int, group: str = Form("")):
+        func = function_or_404(function_id)
+        profiles = [
+            (iv.role_title, latest.profile) for iv, _, _, _, latest in function_members(function_id) if latest
+        ]
+        people = baseline_group(group)
+        if not profiles and not people:
+            raise HTTPException(400, "צריך ראיונות מנותחים בפונקציה, או קבוצה מניתוח העיסוקים")
+        text = activities.sources_text(profiles, people)
+        with claude("propose_activities"):
+            proposal = llm.propose_activities(
+                func["name"], activities.dictionary_text(store.activities(function_id)), text
+            )
+        added = add_drafts(function_id, proposal.activities, "claude")
+        return RedirectResponse(f"/functions/{function_id}?added={added}#dictionary", status_code=303)
+
+    @app.post("/functions/{function_id}/map", dependencies=[Depends(admin)])
+    def map_activities(function_id: int, interview_id: str = Form("")):
+        """Maps each member's latest profile to the dictionary: one interview, or every one not mapped or stale."""
+        function_or_404(function_id)
+        members = function_members(function_id)
+        if interview_id.isdigit():
+            todo = [(iv, latest) for iv, _, _, _, latest in members if iv.id == int(interview_id) and latest]
+        else:
+            todo = [(iv, latest) for iv, _, p, stale, latest in members if latest and (p is None or stale)]
+        if not todo:
+            raise HTTPException(400, "אין ראיון מנותח לשיוך")
+        for iv, latest in todo:
+            acts = store.activities(function_id)
+            with claude("map_activities", interview_id=iv.id):
+                match = llm.map_activities(activities.dictionary_text(acts), latest.profile)
+            add = lambda d: store.add_activity(function_id, d.name.strip(), d.definition.strip(), d.kind, "proposed", "mapping")
+            mapping = activities.resolve(match, acts, latest.profile, add)
+            store.save_activity_map(iv.id, latest.id, mapping, match.insights)
+        return RedirectResponse(f"/functions/{function_id}#matrix", status_code=303)
+
+    @app.get("/functions/{function_id}/matrix.csv", dependencies=[Depends(admin)])
+    def function_csv(function_id: int):
+        function_or_404(function_id)
+        members = function_members(function_id)
+        matrix = activities.build_matrix(store.activities(function_id), [(iv, m, p, s) for iv, m, p, s, _ in members])
+        return Response(
+            activities.to_csv(matrix),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="activities-{function_id}.csv"'},
+        )
 
     # ---- roles: several interviews of one role, consolidated ---------------------------------
     def role_or_404(role_id: int) -> Role:

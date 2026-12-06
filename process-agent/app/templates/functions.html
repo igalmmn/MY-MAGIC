@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}מילון פעילויות{% endblock %}
+{% block content %}
+<main class="page">
+  <header class="page-head">
+    <p class="muted"><a href="/">← ללוח הבקרה</a></p>
+    <h1>מילון פעילויות</h1>
+    <p class="muted">לכל פונקציה (למשל שרשרת אספקה) רשימה אחת וקבועה של פעילויות. כל משימה מכל ראיון משויכת לפעילות במילון, וכך אפשר לסכם שעות לכל הפונקציה ולהשוות בין עובדים, גם כשכל אחד/ת מתאר/ת את העבודה במילים אחרות.</p>
+  </header>
+
+  <section class="card">
+    <h2>פונקציה חדשה</h2>
+    <form method="post" action="/functions" class="toolbar">
+      <input name="name" required placeholder="למשל: שרשרת אספקה" aria-label="שם הפונקציה" list="dept-suggestions">
+      <datalist id="dept-suggestions">{% for d in suggestions %}<option value="{{ d }}">{% endfor %}</datalist>
+      <button type="submit" class="primary">צור</button>
+    </form>
+    <p class="muted">ראיונות מנותחים שהמחלקה שלהם זהה לשם הפונקציה מצורפים אליה אוטומטית. אפשר לצרף אחרים בדף הפונקציה.</p>
+    {% if suggestions %}
+    <div class="chips">
+      {% for d in suggestions %}
+      <form method="post" action="/functions" class="inline-form"><input type="hidden" name="name" value="{{ d }}"><button class="link-btn">+ {{ d }}</button></form>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  {% if rows %}
+  <section class="card">
+    <h2>פונקציות</h2>
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>פונקציה</th><th class="num">פעילויות</th><th class="num">ממתינות לאישור</th><th class="num">ראיונות</th><th class="num">משויכים</th></tr></thead>
+      <tbody>
+      {% for r in rows %}
+        <tr><td><a href="/functions/{{ r.function.id }}"><strong>{{ r.function.name }}</strong></a></td>
+            <td class="num">{{ r.activities }}</td>
+            <td class="num">{{ r.proposed or "—" }}</td>
+            <td class="num">{{ r.members }}</td>
+            <td class="num">{{ r.mapped }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </section>
+  {% endif %}
+</main>
+{% endblock %}
