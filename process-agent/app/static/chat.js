@@ -87,6 +87,7 @@
     busy = true;
     $("send").disabled = true;
     showError("");
+    capturing = false; // text the recording still delivers after this belongs to the answer just sent
     if (listener && listener.active) listener.stop();
     const via = voiceUsed ? "voice" : "text";
     const sent = bubble("user", text, via);
@@ -152,10 +153,12 @@
   const READ_KEY = "pa-read-aloud";
   let voiceUsed = false; // the text in the box came (at least partly) from speech
   let baseText = "";
+  let capturing = false; // a recording is filling the box; false once its text was sent or dropped
   let readAloud = localStorage.getItem(READ_KEY) === "1";
 
   const listener = Voice.listener(app.dataset.stt, token, {
     onText(text) {
+      if (!capturing) return;
       input.value = [baseText, text].filter(Boolean).join(" ");
       if (text) voiceUsed = true;
       autosize();
@@ -171,7 +174,9 @@
       }[state];
     },
     onEnd() {
-      if (handsfree.checked && input.value.trim() && !busy && !finished) composer.requestSubmit();
+      const mine = capturing;
+      capturing = false;
+      if (mine && handsfree.checked && input.value.trim() && !busy && !finished) composer.requestSubmit();
     },
     onError: showError,
   });
@@ -181,11 +186,13 @@
     showError("");
     Voice.speaker.cancel();
     baseText = input.value.trim();
+    capturing = true;
     $("voice-bar").hidden = false;
     listener.start(handsfree.checked);
   }
 
   function stopVoice() {
+    capturing = false;
     if (listener && listener.active) listener.stop();
     Voice.speaker.cancel();
   }
