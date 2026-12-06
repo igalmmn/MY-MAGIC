@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}ניתוח עיסוקים{% endblock %}
+{% block content %}
+<main class="page">
+  <header class="page-head">
+    <p class="muted"><a href="/">← ללוח הבקרה</a></p>
+    <h1>ניתוח עיסוקים</h1>
+    <p class="muted">ניתוח שהמנהל/ת כבר הכין/ה ב-Excel: מי עושה מה, ובאיזה אחוז משרה. אחרי הייבוא אפשר לפתוח ממנו ראיונות, ולהשוות כל ראיון למה שכתוב בניתוח.</p>
+  </header>
+
+  <section class="card">
+    <h2>ייבוא קובץ</h2>
+    <p class="muted">כל גיליון בקובץ נקרא. צריכה להיות בו שורת כותרות עם עמודת <strong>שם</strong> ועמודת <strong>תפקיד</strong>, ואחריה אחד משני מבנים:</p>
+    <ul class="compact muted">
+      <li>שורה לכל עובד/ת, ועמודה לכל משימה עם אחוז המשרה (0.25 או 25). עמודות כמו "מס' לקוחות" או "מס' שורות" נקלטות כמדדי היקף.</li>
+      <li>עמודת משימות ועמודת אחוז משרה: שורה לעובד/ת ואחריה שורה לכל משימה. שורה שמתחילה ב-* היא פירוט של המשימה שמעליה, ושורה קצרה בלי אחוז (למשל "סין") היא כותרת של אתר.</li>
+      <li>עמודה שהכותרת שלה מזכירה העברה לאתר אחר ("מה מונע את העברת התפקיד") נקלטת כהערה על האפשרות להעביר את העבודה.</li>
+    </ul>
+    <form method="post" action="/baseline" enctype="multipart/form-data" class="toolbar">
+      <input type="file" name="file" accept=".xlsx,.xlsm,.csv,.txt,.tsv" required>
+      <button type="submit" class="primary">ייבא</button>
+    </form>
+    {% for imp in imports %}
+    <div class="import-row">
+      <span>{{ imp.filename }} <span class="muted">· {{ imp.created_at[:10] }}</span></span>
+      <form method="post" action="/baseline/imports/{{ imp.id }}/delete" class="inline-form" onsubmit="return confirm('למחוק את הייבוא ואת ההשוואות שלו? הראיונות לא יימחקו.')"><button class="link-btn remove">מחק ייבוא</button></form>
+    </div>
+    {% if imp.warnings %}<div class="notice warn"><span>לבדוק בקובץ: {{ imp.warnings|join(" ") }}</span></div>{% endif %}
+    {% endfor %}
+  </section>
+
+  {% if rows %}
+  {% set linked = rows|selectattr("iv")|list %}
+  <section class="card">
+    <div class="kpis">
+      <div class="kpi"><span class="kpi-num">{{ rows|length }}</span><span>עובדים בניתוח</span></div>
+      <div class="kpi"><span class="kpi-num">{{ linked|length }}</span><span>מקושרים לראיון</span></div>
+      <div class="kpi"><span class="kpi-num">{{ rows|selectattr("row.match")|list|length }}</span><span>הושוו לראיון</span></div>
+      <div class="kpi"><span class="kpi-num">{{ rows|map(attribute="row.person.role")|unique|list|length }}</span><span>תפקידים</span></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>עובדים</h2>
+    <p class="muted">הקישור לראיון נעשה אוטומטית כששם העובד/ת זהה. אפשר לשנות אותו, או לפתוח ראיון חדש עם רשימת המשימות מהניתוח כרקע למראיין (בלי האחוזים, כדי לא להטות).</p>
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>עובד/ת</th><th>תפקיד</th><th class="num">משימות</th><th class="num">% משרה</th><th>העברה לאתר אחר (לפי הניתוח)</th><th>ראיון</th><th></th></tr></thead>
+      <tbody>
+      {% for s in rows %}{% set r = s.row %}{% set p = r.person %}
+        <tr id="p{{ r.id }}">
+          <td><a href="/baseline/{{ r.id }}"><strong>{{ p.name }}</strong></a>{% if p.department %}<br><span class="muted">{{ p.department }}</span>{% endif %}</td>
+          <td>{{ p.role or "—" }}</td>
+          <td class="num">{{ p.tasks|length }}</td>
+          <td class="num {{ 'warn-text' if p.has_shares and not (0.8 <= p.total_share <= 1.2) }}">{{ "%.0f"|format(100 * p.total_share) ~ "%" if p.has_shares else "—" }}</td>
+          <td class="clip" title="{{ p.transfer_notes|join('; ') }}">{{ (p.transfer_notes|first|default("—"))|truncate(90, true, "…", 0) }}</td>
+          <td>
+            <form method="post" action="/baseline/{{ r.id }}/link" class="inline-form link-form">
+              <select name="interview_id" aria-label="הראיון של {{ p.name }}" onchange="this.form.submit()">
+                <option value="">— ללא —</option>
+                {% for iv in interviews %}<option value="{{ iv.id }}" {{ "selected" if iv.id == r.interview_id }}>{{ iv.employee_name }} · {{ iv.role_title }}</option>{% endfor %}
+              </select>
+              <noscript><button>שמור</button></noscript>
+            </form>
+            {% if not s.iv %}
+            <form method="post" action="/baseline/{{ r.id }}/interview" class="inline-form"><button class="link-btn">+ פתח ראיון</button></form>
+            {% endif %}
+          </td>
+          <td>
+            {% if r.match %}<a href="/baseline/{{ r.id }}">השוואה{% if s.stale %} <span class="chip gap-chip">האפיון השתנה</span>{% endif %}</a>
+            {% elif s.version %}<a href="/baseline/{{ r.id }}">אפשר להשוות ←</a>
+            {% elif s.iv %}<span class="muted">{{ STATUS[s.iv.status] }}</span>{% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+  {% if next_up %}
+  <section class="card">
+    <h2>את מי כדאי לראיין</h2>
+    <p class="muted">עובדים בלי ראיון. קודם תפקידים שאף אחד בהם עוד לא רואיין, כי שם הניתוח הוא המקור היחיד.</p>
+    <ul class="compact">
+      {% for s in next_up[:10] %}<li><a href="/baseline/{{ s.row.id }}">{{ s.row.person.name }}</a> · {{ s.row.person.role or "תפקיד לא צוין" }}</li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+  {% endif %}
+</main>
+{% endblock %}

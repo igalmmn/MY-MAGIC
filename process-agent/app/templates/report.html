@@ -13,6 +13,7 @@
     <div class="no-print toolbar">
       <button type="button" onclick="window.print()">הדפס / PDF</button>
       <a href="/interviews/{{ iv.id }}/profile.json">הורד JSON</a>
+      {% if baseline_row %}<a href="/baseline/{{ baseline_row.id }}">{{ "השוואה לניתוח העיסוקים" if baseline_row.match else "השווה לניתוח העיסוקים" }}</a>{% endif %}
     </div>
   </header>
 

@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}{{ row.person.name }} · ניתוח עיסוקים{% endblock %}
+{% block content %}
+{% set p = row.person %}
+<main class="page">
+  <header class="page-head">
+    <p class="muted"><a href="/baseline">← לניתוח העיסוקים</a></p>
+    <h1>{{ p.name }}</h1>
+    <p class="muted">{{ p.role }}{% if p.department %} · {{ p.department }}{% endif %} · גיליון "{{ p.sheet }}"</p>
+  </header>
+
+  <section class="card">
+    <h2>לפי ניתוח העיסוקים</h2>
+    {% if p.drivers %}
+    <ul class="drivers">{% for d in p.drivers %}<li>{% if d.value is not none %}<span class="driver-num">{{ "{:,.0f}".format(d.value) }}</span> {% endif %}<strong>{{ d.name }}</strong>{% if d.note %} <span class="muted">· {{ d.note }}</span>{% endif %}</li>{% endfor %}</ul>
+    {% endif %}
+    {% if p.transfer %}<p><strong>העברה לאתר אחר:</strong> {{ p.transfer }}</p>{% endif %}
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>משימה</th><th>אתר</th><th class="num">% משרה</th><th>הערה על העברה</th></tr></thead>
+      <tbody>
+      {% for t in p.tasks %}
+        <tr><td>{{ t.name }}{% if t.details %}<ul class="compact muted">{% for d in t.details %}<li>{{ d }}</li>{% endfor %}</ul>{% endif %}</td>
+            <td>{{ t.site or "—" }}</td>
+            <td class="num">{{ "%.0f"|format(100 * t.share) ~ "%" if t.share is not none else "—" }}</td>
+            <td>{{ t.transfer or "—" }}</td></tr>
+      {% endfor %}
+      </tbody>
+      {% if p.has_shares %}<tfoot><tr><th>סה"כ</th><th></th><th class="num">{{ "%.0f"|format(100 * p.total_share) }}%</th><th></th></tr></tfoot>{% endif %}
+    </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>מול הראיון</h2>
+    {% if not iv %}
+      <p class="muted">אין ראיון מקושר. אפשר לקשר ראיון קיים או לפתוח ראיון חדש מ<a href="/baseline#p{{ row.id }}">רשימת העובדים</a>.</p>
+    {% elif not version %}
+      <p class="muted">הראיון של {{ iv.employee_name }} ({{ STATUS[iv.status] }}) עדיין לא נותח. אחרי הניתוח אפשר להשוות.</p>
+    {% else %}
+      <p class="muted">ראיון: <a href="/interviews/{{ iv.id }}/report">{{ iv.employee_name }} · {{ iv.role_title }}</a>.
+        Claude משייך את משימות הניתוח למשימות האפיון (השמות שונים), והאחוזים מחושבים מהשעות שדווחו בראיון.</p>
+      <form method="post" action="/baseline/{{ row.id }}/compare" class="busy-form toolbar">
+        <button type="submit" class="{{ 'primary' if not cmp or stale }}">{{ "השווה מחדש" if cmp else "השווה עם Claude" }}</button>
+        {% if stale %}<span class="chip gap-chip">האפיון השתנה מאז ההשוואה</span>{% endif %}
+        {% if row.matched_at %}<span class="muted">הושווה {{ row.matched_at[:16]|replace("T", " ") }}</span>{% endif %}
+      </form>
+    {% endif %}
+  </section>
+
+  {% if cmp %}
+  <section class="card">
+    <h2>אחוז משרה: ניתוח מול ראיון</h2>
+    <p class="muted">שתיהן הערכות: הניתוח של המנהל/ת, והשעות שהעובד/ת דיווח/ה ({{ "%.1f"|format(cmp.total_hours) }} ש'/שבוע). פער של {{ GAP_POINTS }} נקודות ומעלה מסומן, ושם כדאי לברר.</p>
+    <div class="table-wrap">
+    <table class="compare">
+      <thead><tr><th>משימה בניתוח</th><th class="num">ניתוח</th><th class="num">ראיון</th><th class="num">פער</th><th>משימות באפיון</th></tr></thead>
+      <tbody>
+      {% for r in cmp.rows %}
+        <tr class="{{ 'gap' if r.big_gap }}">
+          <td>{{ r.task.name }}{% if r.task.site %} <span class="muted">· {{ r.task.site }}</span>{% endif %}</td>
+          <td class="num">{{ "%.0f"|format(100 * r.task.share) ~ "%" if r.task.share is not none else "—" }}</td>
+          <td class="num">{{ "%.0f"|format(100 * r.interview_share) ~ "%" if r.interview_share is not none else "—" }}</td>
+          <td class="num">{% if r.gap is not none %}{{ "%+.0f"|format(r.gap) }}{% endif %}</td>
+          <td>{% if r.profile_tasks %}{{ r.profile_tasks|join(" · ") }}{% else %}<span class="muted">לא עלה בראיון</span>{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% if cmp.unmatched_profile %}
+    <h3>עלה בראיון ואין בניתוח</h3>
+    <ul class="compact">{% for name, share in cmp.unmatched_profile %}<li>{{ name }} <span class="muted">({{ "%.0f"|format(100 * share) }}% מהזמן שדווח)</span></li>{% endfor %}</ul>
+    {% endif %}
+  </section>
+
+  <section class="card two-col">
+    <div>
+      <h2>העברה לאתר אחר</h2>
+      <p><strong>לפי הניתוח:</strong> {{ p.transfer_notes|join("; ") or "לא צוין" }}</p>
+      <p><strong>לפי הראיון:</strong>
+        {% for k in LOCATION_ORDER if cmp.location_hours[k] %}{{ LOCATION[k] }} {{ "%.0f"|format(100 * cmp.location_hours[k] / cmp.total_hours) }}%{{ " · " if not loop.last }}{% endfor %}</p>
+      {% if cmp.location_ties %}<ul class="compact">{% for tie, names in cmp.location_ties %}<li>{{ tie }}</li>{% endfor %}</ul>{% endif %}
+    </div>
+    <div>
+      <h2>ממצאים</h2>
+      <ul>{% for i in cmp.insights %}<li>{{ i }}</li>{% else %}<li class="muted">אין</li>{% endfor %}</ul>
+    </div>
+  </section>
+  {% endif %}
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.querySelectorAll(".busy-form").forEach(f => f.addEventListener("submit", () => {
+    const b = f.querySelector("button");
+    b.disabled = true;
+    b.textContent = "משווה… (עד דקה)";
+  }));
+</script>
+{% endblock %}

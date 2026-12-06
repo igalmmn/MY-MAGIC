@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .schema import Consolidation, LogMatch, RoleProfile
+from .schema import BaselineMatch, Consolidation, LogMatch, RoleProfile
 from .erp_log import LogSummary
 from .survey import Survey
 
@@ -97,11 +97,26 @@ CREATE TABLE IF NOT EXISTS org_aliases (  -- role titles the manager linked to a
     alias TEXT PRIMARY KEY,          -- normalized title as it appears in a profile
     target TEXT NOT NULL             -- normalized title of the interviewed role
 );
+CREATE TABLE IF NOT EXISTS baseline_imports (  -- an occupational analysis the manager uploaded (Excel)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT NOT NULL,
+    warnings_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS baseline_people (   -- one person of that analysis, and the interview of the same person
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    import_id INTEGER NOT NULL REFERENCES baseline_imports(id),
+    person_json TEXT NOT NULL,
+    interview_id INTEGER REFERENCES interviews(id),
+    match_json TEXT,                -- Claude's mapping of the analysis' tasks to the profile's tasks
+    match_profile_id INTEGER,       -- the profile version that mapping was made for
+    matched_at TEXT
+);
 CREATE TABLE IF NOT EXISTS api_usage (    -- tokens and estimated cost of every Claude call
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     interview_id INTEGER REFERENCES interviews(id),
     role_id INTEGER REFERENCES roles(id),
-    kind TEXT NOT NULL,              -- interview | synthesize | revise | match_log | consolidate
+    kind TEXT NOT NULL,              -- interview | synthesize | revise | match_log | consolidate | match_baseline
     model TEXT NOT NULL,
     input_tokens INTEGER NOT NULL,
     output_tokens INTEGER NOT NULL,
@@ -413,6 +428,53 @@ class Store:
         )
         return (row["profile_id"], LogMatch.model_validate_json(row["match_json"]), row["created_at"]) if row else None
 
+    # an occupational analysis (the manager's Excel)
+    def add_baseline(self, filename: str, people: list, warnings: list[str], links: list[int | None]) -> int:
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO baseline_imports (filename, warnings_json, created_at) VALUES (?, ?, ?)",
+                (filename, json.dumps(warnings, ensure_ascii=False), _now()),
+            )
+            self._db.executemany(
+                "INSERT INTO baseline_people (import_id, person_json, interview_id) VALUES (?, ?, ?)",
+                [(cur.lastrowid, p.model_dump_json(), link) for p, link in zip(people, links)],
+            )
+            self._db.commit()
+            return cur.lastrowid
+
+    def baseline_imports(self) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM baseline_imports ORDER BY id").fetchall()
+        return [{**dict(r), "warnings": json.loads(r["warnings_json"])} for r in rows]
+
+    def baseline_people(self) -> list["BaselineRow"]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM baseline_people ORDER BY id").fetchall()
+        return [BaselineRow.from_row(r) for r in rows]
+
+    def get_baseline_person(self, person_id: int) -> "BaselineRow | None":
+        row = self._one("SELECT * FROM baseline_people WHERE id = ?", (person_id,))
+        return BaselineRow.from_row(row) if row else None
+
+    def link_baseline(self, person_id: int, interview_id: int | None) -> None:
+        self._write(
+            "UPDATE baseline_people SET interview_id = ?, match_json = NULL, match_profile_id = NULL, matched_at = NULL"
+            " WHERE id = ?",
+            (interview_id, person_id),
+        )
+
+    def save_baseline_match(self, person_id: int, profile_id: int, match: BaselineMatch) -> None:
+        self._write(
+            "UPDATE baseline_people SET match_json = ?, match_profile_id = ?, matched_at = ? WHERE id = ?",
+            (match.model_dump_json(), profile_id, _now(), person_id),
+        )
+
+    def delete_baseline_import(self, import_id: int) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM baseline_people WHERE import_id = ?", (import_id,))
+            self._db.execute("DELETE FROM baseline_imports WHERE id = ?", (import_id,))
+            self._db.commit()
+
     # roles consolidated from several interviews
     def create_role(self, title: str, department: str, interview_ids: list[int]) -> int:
         role_id = self._write(
@@ -519,3 +581,28 @@ class Approval:
     profile_id: int
     role: str
     created_at: str
+
+
+@dataclass
+class BaselineRow:
+    id: int
+    import_id: int
+    person: Any  # baseline.BaselinePerson
+    interview_id: int | None
+    match: BaselineMatch | None
+    match_profile_id: int | None
+    matched_at: str | None
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> "BaselineRow":
+        from .baseline import BaselinePerson
+
+        return cls(
+            id=row["id"],
+            import_id=row["import_id"],
+            person=BaselinePerson.model_validate_json(row["person_json"]),
+            interview_id=row["interview_id"],
+            match=BaselineMatch.model_validate_json(row["match_json"]) if row["match_json"] else None,
+            match_profile_id=row["match_profile_id"],
+            matched_at=row["matched_at"],
+        )

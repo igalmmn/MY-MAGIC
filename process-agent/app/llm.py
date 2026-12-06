@@ -4,6 +4,7 @@
 """
 
 import logging
+import re
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -16,6 +17,8 @@ from .config import Settings
 from .schema import (
     ActionRef,
     Consolidation,
+    BaselineMatch,
+    BaselineTaskMatch,
     LogMatch,
     RoleProfile,
     SystemMapping,
@@ -105,6 +108,8 @@ class LLM(Protocol):
 
     def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile: ...
 
+    def match_baseline(self, baseline_text: str, profile: RoleProfile) -> BaselineMatch: ...
+
     def consolidate(
         self, role_title: str, department: str, sources: list[tuple[str, RoleProfile, bool]]
     ) -> Consolidation: ...
@@ -189,6 +194,10 @@ class AnthropicLLM:
     def match_log(self, context: str, profile: RoleProfile, logs_text: str) -> LogMatch:
         request = prompts.log_match_request(context, profile.model_dump_json(indent=1), logs_text)
         return self._profile_call(prompts.LOG_MATCH_SYSTEM, request, "לנתח את הלוג", LogMatch)
+
+    def match_baseline(self, baseline_text: str, profile: RoleProfile) -> BaselineMatch:
+        request = prompts.baseline_match_request(baseline_text, profile.model_dump_json(indent=1))
+        return self._profile_call(prompts.BASELINE_MATCH_SYSTEM, request, "להשוות לניתוח העיסוקים", BaselineMatch)
 
     def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile:
         request = prompts.revision_request(context, profile.model_dump_json(indent=1), feedback)
@@ -277,6 +286,18 @@ class DemoLLM:
             matches=matches,
             other_activity=[],
             insights=["(הדגמה) השיוך נעשה לפי מילים משותפות בין שם המשימה לתיאור הפעולה, בלי Claude."],
+        )
+
+    def match_baseline(self, baseline_text: str, profile: RoleProfile) -> BaselineMatch:
+        # Scripted stand-in: a task of the sheet matches the profile's tasks that share a word with it.
+        names = re.findall(r'<task name="([^"]*)">', baseline_text)
+        words = lambda text: {w for w in re.split(r"[\s\-–/\\,]+", text) if len(w) > 2}
+        return BaselineMatch(
+            matches=[
+                BaselineTaskMatch(baseline_task=n, profile_tasks=[t.name for t in profile.tasks if words(n) & words(t.name)])
+                for n in names
+            ],
+            insights=["(הדגמה) השיוך נעשה לפי מילים משותפות בשמות המשימות, בלי Claude."],
         )
 
     def revise(self, context: str, profile: RoleProfile, feedback: list[tuple[str, str, str]]) -> RoleProfile:

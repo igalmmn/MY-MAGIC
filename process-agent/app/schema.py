@@ -227,3 +227,19 @@ class LogMatch(BaseModel):
     insights: List[str] = Field(
         description="Findings from comparing the log with the profile, each a short Hebrew sentence for a manager"
     )
+
+
+# ---- an occupational analysis (the manager's Excel) matched to the tasks of a profile -------------------
+
+class BaselineTaskMatch(BaseModel):
+    baseline_task: str = Field(description="A task of the occupational analysis, exactly as its name attribute")
+    profile_tasks: List[str] = Field(
+        description="Names of the profile's tasks, exactly as in the profile, that are this work; empty if none"
+    )
+
+
+class BaselineMatch(BaseModel):
+    matches: List[BaselineTaskMatch] = Field(description="One entry per task of the occupational analysis")
+    insights: List[str] = Field(
+        description="Findings from comparing the analysis with the interview, each a short Hebrew sentence for a manager"
+    )

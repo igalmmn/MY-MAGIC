@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
-from . import consolidate, editing, erp_log, org, prompts, report, speech, survey
+from . import baseline, consolidate, editing, erp_log, org, prompts, report, speech, survey
 from .config import Settings
 from .llm import LLM, LLMError, make_llm
 from .store import Interview, Role, Store
@@ -60,6 +60,7 @@ def create_app(
         LOCATION=report.LOCATION,
         LOCATION_ORDER=report.LOCATION_ORDER,
         driver_line=editing.driver_line,
+        GAP_POINTS=baseline.GAP_POINTS,
         REPETITIVE_LABEL=survey.REPETITIVE,
         report_line=editing.report_line,
         demo=settings.demo,
@@ -196,6 +197,7 @@ def create_app(
                 "transcript": visible_messages(iv),
                 "answers": store.get_survey(iv.id),
                 "logs": log_view(iv),
+                "baseline_row": next((r for r in store.baseline_people() if r.interview_id == iv.id), None),
             },
         )
 
@@ -480,6 +482,102 @@ def create_app(
     def remove_alias(alias: str = Form(...)):
         store.delete_alias(alias)
         return RedirectResponse("/org#unmatched", status_code=303)
+
+    # ---- an occupational analysis (the manager's Excel) as a baseline --------------------------
+    def baseline_or_404(person_id: int):
+        found = store.get_baseline_person(person_id)
+        if not found:
+            raise HTTPException(404, "העובד/ת לא נמצא/ה בניתוח העיסוקים")
+        return found
+
+    def baseline_state(row) -> dict:
+        iv = store.get_interview(row.interview_id) if row.interview_id else None
+        version = store.latest_version(iv.id) if iv else None
+        return {
+            "row": row,
+            "iv": iv,
+            "version": version,
+            "stale": bool(row.match and version and row.match_profile_id != version.id),
+        }
+
+    @app.get("/baseline", response_class=HTMLResponse, dependencies=[Depends(admin)])
+    def baseline_page(request: Request):
+        rows = [baseline_state(r) for r in store.baseline_people()]
+        interviewed_roles = {org.norm(s["iv"].role_title) for s in rows if s["iv"]}
+        return templates.TemplateResponse(
+            request,
+            "baseline.html",
+            {
+                "imports": store.baseline_imports(),
+                "rows": rows,
+                "interviews": store.list_interviews(),
+                # whom to interview next: people of roles nobody was interviewed in yet come first
+                "next_up": sorted(
+                    (s for s in rows if not s["iv"]),
+                    key=lambda s: (org.norm(s["row"].person.role) in interviewed_roles, s["row"].person.role),
+                ),
+            },
+        )
+
+    @app.post("/baseline", dependencies=[Depends(admin)])
+    def upload_baseline(file: UploadFile = File(...)):
+        data = file.file.read(baseline.MAX_BYTES + 1)
+        filename = Path(file.filename or "analysis.xlsx").name
+        try:
+            parsed = baseline.read(filename, data)
+        except baseline.BaselineError as e:
+            raise HTTPException(400, str(e)) from e
+        interviews = store.list_interviews()
+        taken = {r.interview_id for r in store.baseline_people() if r.interview_id}
+        links = []
+        for person in parsed.people:
+            guess = baseline.guess_interview(person, parsed.people, interviews)
+            links.append(guess if guess not in taken else None)
+            taken.add(guess)
+        store.add_baseline(filename, parsed.people, parsed.warnings, links)
+        return RedirectResponse("/baseline", status_code=303)
+
+    @app.post("/baseline/imports/{import_id}/delete", dependencies=[Depends(admin)])
+    def delete_baseline(import_id: int):
+        store.delete_baseline_import(import_id)
+        return RedirectResponse("/baseline", status_code=303)
+
+    @app.post("/baseline/{person_id}/link", dependencies=[Depends(admin)])
+    def link_baseline(person_id: int, interview_id: str = Form("")):
+        row = baseline_or_404(person_id)
+        target = int(interview_id) if interview_id.isdigit() and store.get_interview(int(interview_id)) else None
+        store.link_baseline(row.id, target)
+        return RedirectResponse(f"/baseline#p{row.id}", status_code=303)
+
+    @app.post("/baseline/{person_id}/interview", dependencies=[Depends(admin)])
+    def interview_from_baseline(person_id: int, survey_first: str = Form("")):
+        """A new interview of this person, with the analysis' task list as the manager's background."""
+        row = baseline_or_404(person_id)
+        if row.interview_id:
+            raise HTTPException(409, "כבר יש ראיון מקושר")
+        p = row.person
+        iv = store.create_interview(p.name, p.role, p.department, baseline.interview_notes(p), survey=survey_first == "1")
+        store.link_baseline(row.id, iv.id)
+        return RedirectResponse(f"/baseline#p{row.id}", status_code=303)
+
+    @app.get("/baseline/{person_id}", response_class=HTMLResponse, dependencies=[Depends(admin)])
+    def baseline_person_page(request: Request, person_id: int):
+        state = baseline_state(baseline_or_404(person_id))
+        row, version = state["row"], state["version"]
+        if row.match and version:
+            state["cmp"] = baseline.compare(row.person, version.profile, row.match)
+        return templates.TemplateResponse(request, "baseline_person.html", state)
+
+    @app.post("/baseline/{person_id}/compare", dependencies=[Depends(admin)])
+    def compare_baseline(person_id: int):
+        row = baseline_or_404(person_id)
+        version = store.latest_version(row.interview_id) if row.interview_id else None
+        if version is None:
+            raise HTTPException(400, "צריך ראיון מנותח מקושר כדי להשוות")
+        with claude("match_baseline", interview_id=row.interview_id):
+            match = llm.match_baseline(baseline.to_text(row.person), version.profile)
+        store.save_baseline_match(row.id, version.id, match)
+        return RedirectResponse(f"/baseline/{row.id}", status_code=303)
 
     # ---- roles: several interviews of one role, consolidated ---------------------------------
     def role_or_404(role_id: int) -> Role:

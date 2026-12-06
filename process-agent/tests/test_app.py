@@ -899,3 +899,158 @@ def test_role_compare_shows_each_employees_volume():
     rows = {name: [d.value if d else None for d in values] for name, values in view.drivers}
     assert rows["שורות הזמנה פתוחות"] == [450, 2400]
     assert rows["לקוחות פעילים"] == [12, None]
+
+
+# ---- importing an occupational analysis (the manager's Excel) ------------------------------------------
+
+import io as _io
+
+from app import baseline
+from app.schema import BaselineMatch, BaselineTaskMatch
+
+
+def analysis_xlsx() -> bytes:
+    """Both layouts, with the quirks of a real file: a repeated header block with an unnamed column, people listed
+    before their details, site headings, bullet steps, shares written inside the text."""
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "לוגיסטיקה"
+    ws.append(["אינדקס", "מחלקה", "שם העובד", "תפקיד", "מס' לקוחות", "לקוחות מרכזיים", "מס שורות",
+               "הקלדת הזמנות", "מעקב חומר אתר אסיה", "ממשק מול הלקוח", "מה מונע את העברת התפקיד לאתר מרוחק"])
+    ws.append([1, "לוגיסטיקה", "רון לוי", "פרויקטור\\ית", 11, "אורגל/נובה", 600, 0.1, 0.4, 0.5, "ממשק יומי עם הלקוח"])
+    ws.append([2, "לוגיסטיקה", "גל כהן", "פרויקטור\\ית", 18, "-", 2400, 0.2, 0, 0.8, "מעל 300 מק\"טים"])
+    ws.append([None] * 11)
+    ws.append(["אינדקס", "מחלקה", "שם העובד", "תפקיד", "מס' לקוחות", "לקוחות מרכזיים", "מס שורות",
+               "Express shipments", "Reports", None, None])
+    ws.append([3, "לוגיסטיקה", "מאיה רז", "פרויקטור\\ית", 8, None, 40, 0.5, 0.3, 0.2, "אחריות גלובלית"])
+    ws2 = wb.create_sheet("כל השאר")
+    ws2.append(["אינדקס", "מחלקה", "שם העובד", "תפקיד", "משימות", "אחוז משרה", "האם ניתן להעביר פעילות"])
+    ws2.append([None, "ייבוא ייצוא", "שירן", "ייבוא\\ייצוא", None, None, None])  # listed first, detailed below
+    ws2.append([None, "לוגיסטיקה", "עומר", "ראש צוות", None, None, None])
+    ws2.append([None, None, None, None, "ניהול לקוח מרכזי", 0.6, "לא - ממשק יומיומי"])
+    ws2.append([None, None, None, None, "דוחות 40%", None, "לא"])
+    ws2.append([None, "תכנון", "צוות תכנון", "תכנון חומר", "כללי\\ארץ", 2, "חייב להישאר בארץ"])
+    ws2.append([None, None, None, None, "ניתוח דרישות חומר", None, None])
+    ws2.append([None, None, None, None, "אסיה", None, None])
+    ws2.append([None, None, None, None, "ניתוח מלאים עודפים באסיה", None, None])
+    ws2.append([None, "ייבוא ייצוא", "שירן", "ייבוא\\ייצוא", "יצוא לאירופה", 0.7, "פונקציה גלובלית"])
+    ws2.append([None, None, None, None, "* הכנת מסמכי יצוא", None, None])
+    ws2.append([None, None, None, None, "* תיאום משלחים", None, None])
+    ws2.append([None, None, None, None, "יבוא מאירופה", 0.2, None])
+    buf = _io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def test_baseline_reads_both_layouts():
+    parsed = baseline.read("analysis.xlsx", analysis_xlsx())
+    people = {p.name: p for p in parsed.people}
+    assert list(people) == ["רון לוי", "גל כהן", "מאיה רז", "שירן", "עומר", "צוות תכנון"]
+
+    ron = people["רון לוי"]
+    assert [(t.name, t.share, t.site) for t in ron.tasks] == [
+        ("הקלדת הזמנות", 0.1, ""), ("מעקב חומר אתר אסיה", 0.4, "אסיה"), ("ממשק מול הלקוח", 0.5, "")]
+    assert [(d.name, d.value, d.note) for d in ron.drivers] == [
+        ("לקוחות", 11, ""), ("לקוחות מרכזיים", None, "אורגל/נובה"), ("שורות", 600, "")]
+    assert ron.transfer == "ממשק יומי עם הלקוח"
+    assert [t.name for t in people["גל כהן"].tasks] == ["הקלדת הזמנות", "ממשק מול הלקוח"]  # a 0 share is no task
+    maya = people["מאיה רז"]  # the second header block: an unnamed share column, and the transfer column inherited
+    assert [(t.name, t.share) for t in maya.tasks] == [("Express shipments", 0.5), ("Reports", 0.3), ("עמודה 10", 0.2)]
+    assert maya.transfer == "אחריות גלובלית"
+
+    omer = people["עומר"]
+    assert [(t.name, t.share, t.transfer) for t in omer.tasks] == [
+        ("ניהול לקוח מרכזי", 0.6, "לא - ממשק יומיומי"), ("דוחות 40%", 0.4, "לא")]
+    team = people["צוות תכנון"]
+    assert [(t.name, t.site, t.share) for t in team.tasks] == [
+        ("ניתוח דרישות חומר", "כללי/ארץ", None), ("ניתוח מלאים עודפים באסיה", "אסיה", None)]
+    assert team.transfer == "חייב להישאר בארץ" and not team.has_shares
+    shiran = people["שירן"]  # listed first without tasks, detailed later: one record
+    assert [(t.name, t.details) for t in shiran.tasks] == [
+        ("יצוא לאירופה", ["הכנת מסמכי יצוא", "תיאום משלחים"]), ("יבוא מאירופה", [])]
+    assert shiran.transfer == "פונקציה גלובלית"
+    assert not parsed.warnings  # שירן's 90% is within range
+
+
+def test_baseline_percent_numbers_csv_and_errors():
+    csv_data = "שם,תפקיד,מס' ספקים,טיפול בספקים,איסופים\nנועה,מתאמת אספקה,40,55,45\n".encode()
+    noa = baseline.read("a.csv", csv_data).people[0]
+    assert [(t.name, t.share) for t in noa.tasks] == [("טיפול בספקים", 0.55), ("איסופים", 0.45)]
+    assert [(d.name, d.value) for d in noa.drivers] == [("ספקים", 40)]
+    with pytest.raises(baseline.BaselineError):
+        baseline.read("a.csv", "a,b\n1,2\n".encode())
+    with pytest.raises(baseline.BaselineError):
+        baseline.read("a.pdf", b"x")
+    over = baseline.read("a.csv", "שם,תפקיד,א,ב\nדן,קניין,0.9,0.5\n".encode())
+    assert over.warnings == ["דן: סך אחוזי המשרה הוא 140% ולא 100%."]
+
+
+def test_baseline_guess_interview():
+    people = baseline.read("analysis.xlsx", analysis_xlsx()).people
+    ron, omer = people[0], people[4]
+    ivs = [SimpleNamespace(id=1, employee_name="רון לוי", role_title="מנהל"),
+           SimpleNamespace(id=2, employee_name="עומר כץ", role_title="ראש צוות לוגיסטיקה"),
+           SimpleNamespace(id=3, employee_name="רון", role_title="פרויקטור")]
+    assert baseline.guess_interview(ron, people, ivs) == 1  # the full name decides
+    assert baseline.guess_interview(omer, people, ivs) == 2  # first name and role
+    other_role = [SimpleNamespace(id=4, employee_name="עומר כץ", role_title="מנהל רכש")]
+    assert baseline.guess_interview(omer, people, other_role) is None
+    assert baseline.guess_interview(people[1], people, ivs) is None  # גל: no interview
+
+
+def test_baseline_compare_shares():
+    person = baseline.BaselinePerson(name="דנה", role="מתאמת", department="", sheet="", tasks=[
+        baseline.BaselineTask(name="הזמנות", share=0.2),
+        baseline.BaselineTask(name="ספקים", share=0.3),
+        baseline.BaselineTask(name="החזרות", share=0.5),
+    ])
+    profile = demo_profile()  # 7.5 + 5 + 2 = 14.5 hours
+    match = BaselineMatch(matches=[
+        BaselineTaskMatch(baseline_task="הזמנות", profile_tasks=["עדכון הזמנות ב-ERP", "דוח שבועי למנהל הרכש"]),
+        BaselineTaskMatch(baseline_task="ספקים", profile_tasks=["מעקב מול ספקים", "דוח שבועי למנהל הרכש", "לא קיים"]),
+    ], insights=["x"])
+    cmp = baseline.compare(person, profile, match)
+    orders, suppliers, returns = cmp.rows
+    assert round(100 * orders.interview_share) == round(100 * (7.5 + 1) / 14.5)  # the report is split between two
+    assert round(100 * suppliers.interview_share) == round(100 * (5 + 1) / 14.5)
+    assert orders.big_gap and round(orders.gap) == 39
+    assert returns.interview_share is None and cmp.missing_from_interview == [returns]
+    assert cmp.unmatched_profile == []
+    only_orders = baseline.compare(person, profile, BaselineMatch(matches=match.matches[:1], insights=[]))
+    assert [n for n, _ in only_orders.unmatched_profile] == ["מעקב מול ספקים"]
+    assert "<task name=\"הזמנות\"> 20%" in baseline.to_text(person) and "דנה" not in baseline.to_text(person)
+
+
+def test_baseline_flow(client):
+    analyzed_interview(client)  # interview 1: דנה
+    files = {"file": ("analysis.xlsx", analysis_xlsx(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    assert client.post("/baseline", files=files, follow_redirects=False).status_code == 303
+    page = client.get("/baseline").text
+    assert "רון לוי" in page and "את מי כדאי לראיין" in page and "/baseline" in client.get("/").text
+
+    rows = {r["name"]: r for r in [
+        {"name": s.split("<strong>")[1].split("<")[0], "id": int(s.split('"')[0])}
+        for s in page.split('href="/baseline/')[1:] if "<strong>" in s.split("</a>")[0]]}
+    ron = rows["רון לוי"]["id"]
+    # link רון to the analyzed interview and compare
+    assert client.post(f"/baseline/{ron}/link", data={"interview_id": "1"}, follow_redirects=False).status_code == 303
+    assert "השווה עם Claude" in client.get(f"/baseline/{ron}").text
+    assert client.post(f"/baseline/{ron}/compare", follow_redirects=False).status_code == 303
+    person_page = client.get(f"/baseline/{ron}").text
+    assert "ניתוח מול ראיון" in person_page and "(הדגמה)" in person_page
+    assert f'href="/baseline/{ron}"' in client.get("/interviews/1/report").text
+
+    # a new interview from the analysis, with its task list as background
+    gal = rows["גל כהן"]["id"]
+    client.post(f"/baseline/{gal}/interview")
+    assert client.post(f"/baseline/{gal}/interview").status_code == 409
+    new = [line for line in client.get("/").text.splitlines() if "גל כהן" in line]
+    assert new
+    assert client.post(f"/baseline/{gal}/compare").status_code == 400  # not analyzed yet
+
+    bad = {"file": ("x.csv", "a,b\n1,2\n".encode(), "text/csv")}
+    assert client.post("/baseline", files=bad).status_code == 400
+    client.post("/baseline/imports/1/delete")
+    assert "רון לוי" not in client.get("/baseline").text

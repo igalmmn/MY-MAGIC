@@ -296,3 +296,9 @@ tr.gap td { background: #fff7e6; }
 .loc-legend { list-style: none; padding: 0; margin: 0 0 8px; display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: .9rem; }
 .loc-cell { min-width: 160px; }
 .loc-cell .loc-bar { margin: 4px 0; height: 10px; }
+
+/* occupational analysis import */
+.import-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); margin-top: 12px; }
+.clip { max-width: 280px; font-size: .9rem; }
+.warn-text { color: var(--warn); font-weight: 600; }
+.link-form select { width: auto; max-width: 220px; }
