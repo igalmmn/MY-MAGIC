@@ -716,3 +716,87 @@ def test_org_in_survey_and_report(client):
     assert 'id="org"' in page and "מנהל/ת רכש ולוגיסטיקה" in page and "צריך אישור" in page
     assert "אין עובדים שמדווחים לתפקיד" in page
     assert 'name="org_reports_to"' in client.get("/interviews/1/edit").text
+
+
+# ---- the org map ------------------------------------------------------------------------------------
+
+from app import org as orgmap
+from app.schema import ReportGroup
+
+
+def role(title, reports_to="", reports=(), approvals=(), recipients=None, dotted=()):
+    p = demo_profile()
+    tasks = p.tasks
+    if recipients is not None:
+        tasks = [t.model_copy(update={"recipients": recipients}) for t in p.tasks]
+    return p.model_copy(update={
+        "role_title": title,
+        "tasks": tasks,
+        "org": p.org.model_copy(update={
+            "reports_to": reports_to, "dotted_line_to": list(dotted), "needs_approval": list(approvals),
+            "direct_reports": [ReportGroup(role=r, count=c) for r, c in reports],
+        }),
+    })
+
+
+def test_norm_ignores_spelling():
+    assert orgmap.norm("מנהל/ת הרכש") == orgmap.norm("מנהל רכש") == orgmap.norm("מנהל/ת  רכש.")
+    assert orgmap.split_approval("שינוי מחיר בהזמנה – מנהל/ת רכש") == ("שינוי מחיר בהזמנה", "מנהל/ת רכש")
+    assert orgmap.split_approval("הנחה ללקוח") == ("הנחה ללקוח", "")
+
+
+def test_org_map_tree_issues_and_approvals():
+    sources = [
+        orgmap.Source("מתאם/ת הזמנות", role("מתאם/ת הזמנות", "מנהל/ת הרכש", approvals=["שינוי מחיר – מנהל רכש"],
+                                              recipients=["מנהל/ת הרכש"]), [1], validated=True),
+        orgmap.Source("מתאם/ת הזמנות", role("מתאם/ת הזמנות", "סמנכ\"ל תפעול"), [2]),
+        orgmap.Source("מנהל רכש", role("מנהל רכש", "סמנכ\"ל תפעול", reports=[("קניין", 2)],
+                                       approvals=["ספק חדש – סמנכ\"ל תפעול", "תקציב"], recipients=[]), [3]),
+    ]
+    view = orgmap.build(sources)
+    manager, coordinator = view.nodes[orgmap.norm("מנהל רכש")], view.nodes[orgmap.norm("מתאם הזמנות")]
+    assert coordinator.parent == manager.key and coordinator.interview_ids == [1, 2]
+    assert [r.title for r in view.roots] == ['סמנכ"ל תפעול'] and not view.roots[0].interviewed
+    assert manager.expected_reports == [("קניין", 2)]
+    assert any("מנהלים שונים" in i for i in view.issues)  # the two coordinators disagree
+    assert any("לא מונה את התפקיד בין הכפופים" in i for i in view.issues)
+    assert [(view.title(a.key), len(a.items)) for a in view.approvers] == [("מנהל רכש", 1), ('סמנכ"ל תפעול', 1)]
+    assert view.unknown_approvals == [(manager.key, "תקציב")]
+    assert [(view.title(f.source), view.title(f.target)) for f in view.flows] == [("מתאם/ת הזמנות", "מנהל רכש")]
+    assert view.interview_count == 3
+    assert view.suggestions == {}  # every unmatched title is either one word or matches no role
+
+
+def test_org_map_suggests_links():
+    sources = [
+        orgmap.Source("מנהל/ת רכש ולוגיסטיקה", role("מנהל/ת רכש ולוגיסטיקה", recipients=[]), [1]),
+        orgmap.Source("מתאם/ת הזמנות", role("מתאם/ת הזמנות", "מנהל רכש", recipients=["מחסן"]), [2]),
+    ]
+    view = orgmap.build(sources)
+    assert view.suggestions == {orgmap.norm("מנהל רכש"): orgmap.norm("מנהל רכש ולוגיסטיקה")}  # not "מחסן": one word
+
+
+def test_org_map_aliases_and_cycles():
+    sources = [
+        orgmap.Source("קניינית", role("קניינית", "מנהלת הרכש"), [1]),
+        orgmap.Source("מנהל רכש", role("מנהל רכש", "קניינית"), [2]),
+    ]
+    plain = orgmap.build(sources)
+    assert orgmap.norm("מנהלת הרכש") in plain.unmatched  # spelled differently: not matched on its own
+    linked = orgmap.build(sources, {orgmap.norm("מנהלת הרכש"): orgmap.norm("מנהל רכש")})
+    assert any("חוזר אל עצמו" in i for i in linked.issues)  # each reports to the other
+    assert sum(1 + len(r.children) for r in linked.roots) == 2  # still drawn, each once
+
+
+def test_org_page(client):
+    assert "עדיין אין אפיונים" in client.get("/org").text
+    analyzed_interview(client)
+    page = client.get("/org").text
+    assert "מבנה הדיווח" in page and "מנהל/ת רכש ולוגיסטיקה" in page and "מי מאשר מה" in page
+    assert "/org" in client.get("/").text
+    key = orgmap.norm("מנהל/ת שירות לקוחות")
+    assert client.post("/org/aliases", data={"alias": key, "target": orgmap.norm("מתאמת הזמנות")},
+                       follow_redirects=False).status_code == 303
+    assert "קישורים שהוגדרו" in client.get("/org").text
+    client.post("/org/aliases/delete", data={"alias": key})
+    assert "קישורים שהוגדרו" not in client.get("/org").text

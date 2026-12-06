@@ -93,6 +93,10 @@ CREATE TABLE IF NOT EXISTS role_profiles (
     sources_json TEXT NOT NULL,      -- [{"interview_id", "profile_id", "label"}] the consolidation was built from
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS org_aliases (  -- role titles the manager linked to an interviewed role, for the org map
+    alias TEXT PRIMARY KEY,          -- normalized title as it appears in a profile
+    target TEXT NOT NULL             -- normalized title of the interviewed role
+);
 CREATE TABLE IF NOT EXISTS api_usage (    -- tokens and estimated cost of every Claude call
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     interview_id INTEGER REFERENCES interviews(id),
@@ -233,6 +237,18 @@ class Store:
         self._write(
             "UPDATE interviews SET feedback_score = ?, feedback_text = ? WHERE id = ?", (score, text, interview_id)
         )
+
+    # org map
+    def aliases(self) -> dict[str, str]:
+        with self._lock:
+            rows = self._db.execute("SELECT alias, target FROM org_aliases ORDER BY alias").fetchall()
+        return {r["alias"]: r["target"] for r in rows}
+
+    def set_alias(self, alias: str, target: str) -> None:
+        self._write("INSERT OR REPLACE INTO org_aliases (alias, target) VALUES (?, ?)", (alias, target))
+
+    def delete_alias(self, alias: str) -> None:
+        self._write("DELETE FROM org_aliases WHERE alias = ?", (alias,))
 
     # usage
     def add_usage(self, usage, kind: str, interview_id: int | None = None, role_id: int | None = None) -> None:

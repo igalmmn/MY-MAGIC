@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
-from . import consolidate, editing, erp_log, prompts, report, speech, survey
+from . import consolidate, editing, erp_log, org, prompts, report, speech, survey
 from .config import Settings
 from .llm import LLM, LLMError, make_llm
 from .store import Interview, Role, Store
@@ -444,6 +444,39 @@ def create_app(
             for insight in found[1].insights:
                 store.add_review(iv.id, "manager", "", f"מנתוני המערכת: {insight}")
         return RedirectResponse(f"/interviews/{iv.id}/report", status_code=303)
+
+    # ---- the organization: all interviews together ----------------------------------------------
+    def org_sources() -> list[org.Source]:
+        """A consolidated role stands for its members; other interviews with a profile stand for themselves."""
+        sources, covered = [], set()
+        for r in store.list_roles():
+            version = store.latest_role_profile(r.id)
+            if version:
+                ids = [x["interview_id"] for x in version.sources]
+                sources.append(org.Source(r.title, version.consolidation.profile, ids, role_id=r.id))
+                covered.update(ids)
+        for iv in store.list_interviews():
+            version = store.latest_version(iv.id) if iv.id not in covered else None
+            if version:
+                sources.append(org.Source(iv.role_title, version.profile, [iv.id], validated=iv.status == "validated"))
+        return sources
+
+    @app.get("/org", response_class=HTMLResponse, dependencies=[Depends(admin)])
+    def org_page(request: Request):
+        aliases = store.aliases()
+        view = org.build(org_sources(), aliases)
+        return templates.TemplateResponse(request, "org.html", {"view": view, "aliases": aliases})
+
+    @app.post("/org/aliases", dependencies=[Depends(admin)])
+    def add_alias(alias: str = Form(...), target: str = Form("")):
+        if target and target != alias:
+            store.set_alias(alias, target)
+        return RedirectResponse("/org#unmatched", status_code=303)
+
+    @app.post("/org/aliases/delete", dependencies=[Depends(admin)])
+    def remove_alias(alias: str = Form(...)):
+        store.delete_alias(alias)
+        return RedirectResponse("/org#unmatched", status_code=303)
 
     # ---- roles: several interviews of one role, consolidated ---------------------------------
     def role_or_404(role_id: int) -> Role:

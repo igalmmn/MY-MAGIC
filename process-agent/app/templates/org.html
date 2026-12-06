@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block title %}מפת הארגון{% endblock %}
+{% macro tree(n) %}
+  <li>
+    <div class="org-node {{ 'placeholder' if not n.interviewed }}">
+      {% if n.interviewed %}
+        {% if n.role_id %}<a href="/roles/{{ n.role_id }}"><strong>{{ n.title }}</strong></a>
+        {% elif n.interview_ids %}<a href="/interviews/{{ n.interview_ids[0] }}/report"><strong>{{ n.title }}</strong></a>
+        {% else %}<strong>{{ n.title }}</strong>{% endif %}
+        <span class="muted">· {{ n.interview_ids|length }} {{ "ראיון" if n.interview_ids|length == 1 else "ראיונות" }}
+          · {{ "%.1f"|format(n.hours) }} ש'/שבוע{% if n.hours_saved %} · אפשר לחסוך כ-{{ "%.1f"|format(n.hours_saved) }}{% endif %}</span>
+        {% if n.dotted %}<span class="muted dotted-note">· דיווח מקצועי ל{% for d in n.dotted %}{{ view.title(d) }}{{ ", " if not loop.last }}{% endfor %}</span>{% endif %}
+      {% else %}
+        {{ n.title }} <span class="muted">· לא רואיין/ה</span>
+      {% endif %}
+    </div>
+    {% if n.children or n.expected_reports %}
+    <ul>
+      {% for c in n.children %}{{ tree(c) }}{% endfor %}
+      {% for role, count in n.expected_reports %}
+        <li><div class="org-node placeholder">{{ role }}{% if count %} <span class="org-count">×{{ count }}</span>{% endif %} <span class="muted">· לא רואיין/ה</span></div></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </li>
+{% endmacro %}
+{% block content %}
+<main class="page">
+  <header class="page-head">
+    <p class="muted"><a href="/">← ללוח הבקרה</a></p>
+    <h1>מפת הארגון</h1>
+    <p class="muted">התמונה שעולה מכל הראיונות יחד: מבנה הדיווח, מה עובר בין התפקידים, ומי מאשר מה. נבנית מהאפיונים (תפקיד מאוחד, אם יש, ואחרת כל ראיון), בלי Claude.</p>
+  </header>
+
+  {% if not view.interviewed %}
+  <section class="card"><p class="muted">עדיין אין אפיונים. אחרי שמנתחים ראיונות, המפה נבנית מהם.</p></section>
+  {% else %}
+  <section class="card">
+    <div class="kpis">
+      <div class="kpi"><span class="kpi-num">{{ view.interviewed|length }}</span><span>תפקידים שרואיינו</span></div>
+      <div class="kpi"><span class="kpi-num">{{ view.interview_count }}</span><span>ראיונות</span></div>
+      <div class="kpi"><span class="kpi-num">{{ view.flows|length }}</span><span>העברות עבודה בין תפקידים</span></div>
+      <div class="kpi {{ 'accent' if view.issues }}"><span class="kpi-num">{{ view.issues|length }}</span><span>אי-התאמות במבנה</span></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>מבנה הדיווח</h2>
+    <p class="muted">לפי מה שכל תפקיד דיווח: למי הוא מדווח ומי מדווח אליו. מסגרת מקווקוות: תפקיד שהוזכר ולא רואיין.</p>
+    <ul class="org-tree">{% for r in view.roots %}{{ tree(r) }}{% endfor %}</ul>
+  </section>
+
+  {% if view.issues %}
+  <section class="card highlight">
+    <h2>אי-התאמות במבנה</h2>
+    <p class="muted">תיאורים שלא מסתדרים זה עם זה. לרוב זה שם תפקיד שנכתב אחרת (אפשר לקשר למטה), ולפעמים זה מבנה לא ברור שכדאי לברר.</p>
+    <ul>{% for i in view.issues %}<li>{{ i }}</li>{% endfor %}</ul>
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <h2>מי מאשר מה</h2>
+    {% if view.approvers or view.unknown_approvals %}
+    <p class="muted">אישורים שתפקידים צריכים כדי להתקדם. תפקיד שמאשר הרבה, לתפקידים רבים, עלול להיות צוואר בקבוק.</p>
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>מאשר/ת</th><th class="num">אישורים</th><th class="num">תפקידים</th><th>מה מאשרים</th></tr></thead>
+      <tbody>
+      {% for a in view.approvers %}
+        <tr class="{{ 'gap' if loop.first and a.items|length > 2 }}">
+          <td><strong>{{ view.title(a.key) }}</strong></td><td class="num">{{ a.items|length }}</td><td class="num">{{ a.roles }}</td>
+          <td><ul class="compact">{% for role, what in a.items %}<li>{{ what }} <span class="muted">({{ view.title(role) }})</span></li>{% endfor %}</ul></td>
+        </tr>
+      {% endfor %}
+      {% if view.unknown_approvals %}
+        <tr><td class="muted">לא צוין ממי</td><td class="num">{{ view.unknown_approvals|length }}</td><td></td>
+          <td><ul class="compact">{% for role, what in view.unknown_approvals %}<li>{{ what }} <span class="muted">({{ view.title(role) }})</span></li>{% endfor %}</ul></td></tr>
+      {% endif %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}
+    <p class="muted">באפיונים לא צוינו אישורים.</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>מה עובר בין התפקידים</h2>
+    {% if view.flows %}
+    <p class="muted">מהמשימות: מי מקבל את התוצר של כל משימה. העברה בין תפקידים היא מקום טבעי לעיכובים, להעתקות ולאוטומציה.</p>
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>מ-</th><th>אל</th><th>משימות</th></tr></thead>
+      <tbody>
+      {% for f in view.flows %}
+        <tr><td>{{ view.title(f.source) }}</td>
+            <td>{{ view.title(f.target) }}{% if not view.nodes[f.target].interviewed %} <span class="muted">(לא רואיין/ה)</span>{% endif %}</td>
+            <td>{{ f.tasks|join(" · ") }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}
+    <p class="muted">באפיונים לא צוין למי עוברים התוצרים.</p>
+    {% endif %}
+  </section>
+
+  <section class="card" id="unmatched">
+    <h2>תפקידים שהוזכרו ולא רואיינו</h2>
+    <p class="muted">מנהלים, מקבלי עבודה ומאשרים שהוזכרו באפיונים. אם תפקיד כאן הוא בעצם תפקיד שרואיין, בשם אחר, קשרו אותם והמפה תתעדכן.</p>
+    {% if view.unmatched %}
+    <div class="alias-list">
+      {% for k in view.unmatched %}
+      <form method="post" action="/org/aliases" class="alias-row">
+        <input type="hidden" name="alias" value="{{ k }}">
+        {% set guess = view.suggestions.get(k) %}
+        <span class="alias-name">{{ view.title(k) }}{% if guess %} <span class="chip">אולי {{ view.title(guess) }}?</span>{% endif %}</span>
+        <select name="target" aria-label="זה אותו תפקיד כמו">
+          <option value="">תפקיד נפרד</option>
+          {% for n in view.interviewed|sort(attribute="title") %}<option value="{{ n.key }}" {{ "selected" if n.key == guess }}>זה {{ n.title }}</option>{% endfor %}
+        </select>
+        <button type="submit">{{ "קשר" if guess else "שמור" }}</button>
+      </form>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="muted">כל התפקידים שהוזכרו רואיינו.</p>
+    {% endif %}
+    {% if aliases %}
+    <h3>קישורים שהוגדרו</h3>
+    <ul class="compact">
+      {% for alias, target in aliases.items() %}
+      <li>{{ alias }} ← {{ view.title(target) }}
+        <form method="post" action="/org/aliases/delete" class="inline-form"><input type="hidden" name="alias" value="{{ alias }}"><button class="link-btn remove">בטל</button></form></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+  {% endif %}
+</main>
+{% endblock %}
