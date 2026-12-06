@@ -12,6 +12,7 @@ from .schema import (
     Action,
     Frequency,
     Level,
+    LocationFit,
     Opportunity,
     OrgPosition,
     ReportGroup,
@@ -19,12 +20,14 @@ from .schema import (
     SystemType,
     SystemUsage,
     Task,
+    WorkloadDriver,
 )
 
 FREQUENCIES = get_args(Frequency)
 SYSTEM_TYPES = get_args(SystemType)
 ACTIONS = get_args(Action)
 LEVELS = get_args(Level)
+LOCATION_FITS = get_args(LocationFit)
 
 
 class EditError(ValueError):
@@ -99,6 +102,12 @@ def _task(form: Mapping[str, str], n: int, base: Task | None) -> Task | None:
         steps=_lines(f("steps")),
         pain_points=_lines(f("pain_points")),
     )
+    if f"tasks-{n}-location_fit" in form:  # forms from before the location fields leave them as they were
+        data.update(
+            sites=_csv(f("sites")),
+            location_fit=_choice(f("location_fit"), LOCATION_FITS, f"מיקום ({label})"),
+            location_ties=_lines(f("location_ties")),
+        )
     if base is None:
         data["confidence"] = "high"  # added by a person who does the work
     return Task.model_validate(data)
@@ -167,11 +176,35 @@ def _org(form: Mapping[str, str], base: OrgPosition) -> OrgPosition:
     )
 
 
+_DRIVER = re.compile(r"^(?P<name>[^:]+?)\s*:\s*(?P<value>\d[\d,]*(?:\.\d+)?)?\s*(?:[–\-]\s*)?(?P<note>.*)$")
+
+
+def driver_line(d: WorkloadDriver) -> str:
+    """'לקוחות פעילים: 11 – אורגל, תמר-טק' (the form's text for one driver)."""
+    head = f"{d.name}: {d.value:g}" if d.value is not None else d.name
+    return f"{head} – {d.note}" if d.note else head
+
+
+def _driver(line: str) -> WorkloadDriver:
+    """'לקוחות: 11 – אורגל, תמר-טק', 'שורות הזמנה: 600', or text alone ('לקוחות מרכזיים – נובה')."""
+    if m := _DRIVER.match(line):
+        value = m.group("value")
+        return WorkloadDriver(
+            name=m.group("name").strip(),
+            value=float(value.replace(",", "")) if value else None,
+            note=m.group("note").strip(),
+        )
+    name, _, note = line.partition(" – ")
+    return WorkloadDriver(name=name.strip(), value=None, note=note.strip())
+
+
 def apply_form(profile: RoleProfile, form: Mapping[str, str], manager: bool) -> RoleProfile:
     data = profile.model_dump()
     data["responsibilities"] = _lines(form.get("responsibilities", ""))
     if "org_reports_to" in form:  # forms from before the org section leave it as it was
         data["org"] = _org(form, profile.org).model_dump()
+    if "workload_drivers" in form:
+        data["workload_drivers"] = [_driver(line).model_dump() for line in _lines(form["workload_drivers"])]
     data["tasks"] = [
         t for n in _rows(form, "tasks") if (t := _task(form, n, _orig(form, "tasks", n, profile.tasks)))
     ]

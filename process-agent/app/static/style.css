@@ -279,3 +279,20 @@ tr.gap td { background: #fff7e6; }
 .alias-row > * { margin: 0; width: auto; }
 .alias-row select { width: 100%; }
 @media (max-width: 600px) { .alias-row { grid-template-columns: 1fr auto; } .alias-name { grid-column: 1 / -1; } }
+
+/* workload drivers and location fit */
+.drivers { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.driver-num { font-weight: 700; font-variant-numeric: tabular-nums; }
+.loc { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: .8rem; white-space: nowrap; }
+.loc-remote_ok { background: var(--accent-soft); color: #1f4f9e; }
+.loc-partial { background: #fff4d6; color: #8a5a12; }
+.loc-on_site { background: #e9e8e3; color: var(--ink); }
+.loc-unknown { background: #f6f6f3; color: var(--muted); border: 1px dashed var(--line); }
+.loc-bar { display: flex; gap: 2px; height: 14px; border-radius: 7px; overflow: hidden; margin: 12px 0 8px; }
+.loc-seg.loc-remote_ok { background: var(--accent); }
+.loc-seg.loc-partial { background: #e0a83a; }
+.loc-seg.loc-on_site { background: #6b6b66; }
+.loc-seg.loc-unknown { background: #d6d5cf; }
+.loc-legend { list-style: none; padding: 0; margin: 0 0 8px; display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: .9rem; }
+.loc-cell { min-width: 160px; }
+.loc-cell .loc-bar { margin: 4px 0; height: 10px; }

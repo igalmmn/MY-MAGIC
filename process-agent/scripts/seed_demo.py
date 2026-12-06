@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.llm import demo_profile  # noqa: E402
-from app.schema import ReportGroup  # noqa: E402
+from app.schema import ReportGroup, WorkloadDriver  # noqa: E402
 from app.store import Store  # noqa: E402
 
 MANAGER = "מנהל/ת רכש ולוגיסטיקה"
@@ -34,15 +34,36 @@ ROLES = [
 ]
 
 
+# per role: (location fit of each task in order, what ties the first task to the site, workload drivers)
+LOCATION = {
+    "דנה": (["remote_ok", "partial", "remote_ok"], [], [("לקוחות פעילים", 12, "שני לקוחות מרכזיים"), ("שורות הזמנה פתוחות", 450, "")]),
+    "יוסי": (["partial", "partial", "remote_ok"], ["לקוח מרכזי שדורש שיחה יומית בעברית"],
+             [("לקוחות פעילים", 18, ""), ("שורות הזמנה פתוחות", 2400, "לקוח אחד עם מעל 300 מק\"טים")]),
+    "מיכל": (["on_site", "partial", "remote_ok"], ["ביקורים אצל ספקים מקומיים", "בדיקת דוגמאות במחסן"], [("ספקים פעילים", 40, "")]),
+    "אבי": (["on_site", "on_site", "partial"], ["ניהול צוות במקום", "ישיבות הנהלה"], [("עובדים בצוות", 7, "")]),
+    "רונית": (["partial", "on_site", "remote_ok"], ["תיאום יומי על רצפת הייצור"], [("פקודות עבודה פתוחות", 120, "")]),
+}
+
+
 def main(path: str) -> None:
     store = Store(path)
     for employee, title, reports_to, reports, approvals, recipients, variant in ROLES:
         iv = store.create_interview(employee, title, "רכש ולוגיסטיקה", "")
         base = demo_profile(variant)
-        tasks = [t.model_copy(update={"recipients": recipients if i == 0 else t.recipients}) for i, t in enumerate(base.tasks)]
+        fits, ties, drivers = LOCATION[employee]
+        tasks = [
+            t.model_copy(update={
+                "recipients": recipients if i == 0 else t.recipients,
+                "location_fit": fits[i],
+                # the base profile's ties are about suppliers: they fit only the order coordinators
+                "location_ties": ties if i == 0 else t.location_ties if fits[i] != "remote_ok" and title == base.role_title else [],
+            })
+            for i, t in enumerate(base.tasks)
+        ]
         profile = base.model_copy(update={
             "role_title": title,
             "tasks": tasks,
+            "workload_drivers": [WorkloadDriver(name=n, value=v, note=note) for n, v, note in drivers],
             "org": base.org.model_copy(update={
                 "reports_to": reports_to,
                 "dotted_line_to": [],

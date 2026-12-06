@@ -9,6 +9,14 @@
     <div class="kpi"><span class="kpi-num">{{ "%.0f"|format(v.top_share) }}%</span><span>מהזמן ב-3 המשימות הגדולות</span></div>
     <div class="kpi accent"><span class="kpi-num">{{ "%.1f"|format(v.hours_saved) }}</span><span>שעות בשבוע שאפשר לחסוך (הערכה)</span></div>
   </div>
+  {% if p.workload_drivers %}
+  <h3>מה קובע את היקף העבודה</h3>
+  <ul class="drivers">
+    {% for d in p.workload_drivers %}
+    <li><span class="driver-num">{{ "{:,.0f}".format(d.value) if d.value is not none else "—" }}</span> <strong>{{ d.name }}</strong>{% if d.note %} <span class="muted">· {{ d.note }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
 </section>
 
 <section class="card">
@@ -58,7 +66,7 @@
   <p class="muted">המשימות ממוינות לפי שעות בשבוע. לחיצה על משימה פותחת את הפירוט.</p>
   <div class="table-wrap">
   <table class="tasks">
-    <thead><tr><th>משימה</th><th>תדירות</th><th>שעות/שבוע</th><th>% מהזמן</th><th>מערכות</th><th>ביטחון</th></tr></thead>
+    <thead><tr><th>משימה</th><th>תדירות</th><th>שעות/שבוע</th><th>% מהזמן</th><th>מערכות</th><th>מאתר אחר?</th><th>ביטחון</th></tr></thead>
     <tbody>
     {% for row in v.task_rows %}{% set t = row.task %}
       <tr>
@@ -74,6 +82,8 @@
               {% if t.exceptions %}<p><strong>חריגים:</strong></p><ul>{% for x in t.exceptions %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
               {% if t.workarounds %}<p><strong>מעקפים:</strong> {{ t.workarounds|join(", ") }}</p>{% endif %}
               {% if t.pain_points %}<p><strong>נקודות כאב:</strong> {{ t.pain_points|join(", ") }}</p>{% endif %}
+              {% if t.sites %}<p><strong>אתר:</strong> {{ t.sites|join(", ") }}</p>{% endif %}
+              {% if t.location_ties %}<p><strong>מה קושר למקום:</strong> {{ t.location_ties|join("; ") }}</p>{% endif %}
               <p class="evidence">"{{ t.evidence }}"</p>
             </div>
           </details>
@@ -82,6 +92,7 @@
         <td class="num">{{ "%.1f"|format(t.hours_per_week) }}</td>
         <td class="bar-cell"><div class="bar" style="width: {{ '%.0f'|format(row.share) }}%"></div><span>{{ "%.0f"|format(row.share) }}%</span></td>
         <td>{{ t.systems|join(", ") }}</td>
+        <td><span class="loc loc-{{ t.location_fit }}" {% if t.location_ties %}title="{{ t.location_ties|join('; ') }}"{% endif %}>{{ LOCATION[t.location_fit] }}</span>{% if t.sites %}<br><span class="muted">{{ t.sites|join(", ") }}</span>{% endif %}</td>
         <td><span class="conf conf-{{ t.confidence }}">{{ CONFIDENCE[t.confidence] }}</span></td>
       </tr>
     {% endfor %}
@@ -89,6 +100,31 @@
   </table>
   </div>
 </section>
+
+{% if v.location_known %}
+<section class="card" id="location">
+  <h2>האם העבודה קשורה למקום</h2>
+  <p class="muted">אילו משימות אפשר לבצע מאתר אחר של החברה או מרחוק, ומה קושר את השאר לאתר הנוכחי. הערכה של העבודה, לא של העובד/ת.</p>
+  <div class="loc-bar" role="img" aria-label="חלוקת השעות לפי קשר למקום">
+    {% for k in LOCATION_ORDER if v.location_hours[k] %}
+    <div class="loc-seg loc-{{ k }}" style="flex: {{ '%.2f'|format(v.location_hours[k]) }}" title="{{ LOCATION[k] }}: {{ '%.1f'|format(v.location_hours[k]) }} ש'/שבוע"></div>
+    {% endfor %}
+  </div>
+  <ul class="loc-legend">
+    {% for k in LOCATION_ORDER if v.location_hours[k] %}
+    <li><span class="loc loc-{{ k }}">{{ LOCATION[k] }}</span> {{ "%.1f"|format(v.location_hours[k]) }} ש'/שבוע ({{ "%.0f"|format(v.location_share(k)) }}%)</li>
+    {% endfor %}
+  </ul>
+  {% if v.location_ties %}
+  <h3>מה קושר את העבודה לאתר</h3>
+  <ul>{% for tie, names in v.location_ties %}<li>{{ tie }} <span class="muted">({{ names|join(", ") }})</span></li>{% endfor %}</ul>
+  {% endif %}
+  {% if v.site_hours|length > 1 %}
+  <h3>שעות לפי אתר</h3>
+  <ul class="compact">{% for site, h in v.site_hours %}<li>{{ site }}: {{ "%.1f"|format(h) }} ש'/שבוע</li>{% endfor %}</ul>
+  {% endif %}
+</section>
+{% endif %}
 
 <section class="card">
   <h2>מערכות וכלים</h2>

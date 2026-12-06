@@ -12,6 +12,8 @@ SystemType = Literal[
 ]
 Action = Literal["eliminate", "simplify", "automate", "ai_agent", "keep_human"]
 Source = Literal["interview", "survey", "system_log", "screen", "document"]
+# could the task be done from another site (a remote site of the company, a shared-service center, home)?
+LocationFit = Literal["remote_ok", "partial", "on_site", "unknown"]
 
 
 class Task(BaseModel):
@@ -33,9 +35,32 @@ class Task(BaseModel):
     exceptions: List[str] = Field(description="Exceptions, edge cases and how they are handled")
     workarounds: List[str] = Field(description="Shadow tools or workarounds: Excel, WhatsApp, notes, etc.")
     pain_points: List[str]
+    sites: List[str] = Field(
+        description="Sites, plants or regions this task serves, when the company has several (e.g. 'אתר אסיה'); empty otherwise"
+    )
+    location_fit: LocationFit = Field(
+        description=(
+            "Could the task be done from another site or remotely: remote_ok (nothing ties it to the current site), "
+            "partial (part of it, or with conditions), on_site (must stay), unknown (the interview did not show)"
+        )
+    )
+    location_ties: List[str] = Field(
+        description=(
+            "What ties the task to the current site, as stated: physical goods or a warehouse, local customers or "
+            "suppliers, face-to-face meetings, language, time zone, regulation, tacit knowledge; empty if nothing"
+        )
+    )
     confidence: Confidence = Field(description="How well the interview supports the details of this task")
     source: Source
     evidence: str = Field(description="A short quote or paraphrase from the source that supports this task")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _older_tasks(cls, data):
+        """Tasks saved before the location fields existed load with them empty."""
+        if isinstance(data, dict):
+            data = {"sites": [], "location_fit": "unknown", "location_ties": [], **data}
+        return data
 
 
 class SystemUsage(BaseModel):
@@ -91,6 +116,14 @@ EMPTY_ORG = {
 }
 
 
+class WorkloadDriver(BaseModel):
+    """What sets the size of the work in the role: the numbers that make two people in one role differ."""
+
+    name: str = Field(description="What is counted, in Hebrew, e.g. 'לקוחות פעילים', 'שורות הזמנה פתוחות', 'מק\"טים'")
+    value: Optional[float] = Field(description="The number, if stated")
+    note: str = Field(description="Context: key customers, a period, how variable it is; empty if none")
+
+
 class Opportunity(BaseModel):
     task_name: str
     action: Action
@@ -110,6 +143,9 @@ class RoleProfile(BaseModel):
     org: OrgPosition = Field(
         description="Position in the organization: reporting lines up and down, and decision authority"
     )
+    workload_drivers: List[WorkloadDriver] = Field(
+        description="Volumes that drive the workload (customers, order lines, items, suppliers, shipments), as stated"
+    )
     tasks: List[Task]
     systems: List[SystemUsage]
     stakeholders: List[Stakeholder]
@@ -125,9 +161,9 @@ class RoleProfile(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _older_profiles(cls, data):
-        """Profiles saved before the org section existed load with an empty one."""
-        if isinstance(data, dict) and "org" not in data:
-            data = {**data, "org": dict(EMPTY_ORG)}
+        """Profiles saved before the org section and the workload drivers existed load with them empty."""
+        if isinstance(data, dict):
+            data = {"org": dict(EMPTY_ORG), "workload_drivers": [], **data}
         return data
 
 

@@ -105,6 +105,34 @@
     {% endif %}
   </section>
 
+  <section class="card" id="location">
+    <h2>מה אפשר לבצע מאתר אחר</h2>
+    {% if view.location_rows %}
+    <p class="muted">לכל תפקיד: כמה מהשעות אפשר לבצע מאתר אחר של החברה או מרחוק, כמה חלקית, וכמה קשורות לאתר, ומה קושר אותן. הערכה מהראיונות, לא החלטה: כדאי לאמת מול המנהלים.</p>
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>תפקיד</th><th class="num">ש'/שבוע</th><th>חלוקה</th><th>מה קושר לאתר</th><th>היקף</th></tr></thead>
+      <tbody>
+      {% for n, v in view.location_rows %}
+        <tr>
+          <td><strong>{{ n.title }}</strong></td>
+          <td class="num">{{ "%.1f"|format(v.total_hours) }}</td>
+          <td class="loc-cell">
+            <div class="loc-bar">{% for k in LOCATION_ORDER if v.location_hours[k] %}<div class="loc-seg loc-{{ k }}" style="flex: {{ '%.2f'|format(v.location_hours[k]) }}"></div>{% endfor %}</div>
+            <span class="muted">{% for k in LOCATION_ORDER if v.location_hours[k] %}{{ LOCATION[k] }} {{ "%.0f"|format(v.location_share(k)) }}%{{ " · " if not loop.last }}{% endfor %}</span>
+          </td>
+          <td>{% if v.location_ties %}<ul class="compact">{% for tie, names in v.location_ties[:3] %}<li>{{ tie }}</li>{% endfor %}</ul>{% else %}<span class="muted">—</span>{% endif %}</td>
+          <td>{% for d in n.profile.workload_drivers[:3] %}{{ d.name }}{% if d.value is not none %}: {{ "{:,.0f}".format(d.value) }}{% endif %}{{ "<br>"|safe if not loop.last }}{% else %}<span class="muted">—</span>{% endfor %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}
+    <p class="muted">באפיונים עדיין אין הערכה אילו משימות אפשר לבצע מאתר אחר. ראיונות חדשים כוללים אותה; באפיון קיים אפשר להוסיף אותה בעריכה.</p>
+    {% endif %}
+  </section>
+
   <section class="card" id="unmatched">
     <h2>תפקידים שהוזכרו ולא רואיינו</h2>
     <p class="muted">מנהלים, מקבלי עבודה ומאשרים שהוזכרו באפיונים. אם תפקיד כאן הוא בעצם תפקיד שרואיין, בשם אחר, קשרו אותם והמפה תתעדכן.</p>

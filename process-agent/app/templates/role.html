@@ -94,6 +94,20 @@
       <tfoot><tr><th>סה"כ שעות בשבוע</th>{% for t in view.totals %}<th class="num">{{ "%.1f"|format(t) }}</th>{% endfor %}<th class="num">{{ "%.1f"|format(view.totals|sum / n) }}</th><th></th></tr></tfoot>
     </table>
     </div>
+    {% if view.drivers %}
+    <h3>היקף העבודה לפי עובד/ת</h3>
+    <p class="muted">הבדל בזמנים מוסבר לפעמים בהיקף: יותר לקוחות, יותר שורות. כך מבחינים בין עומס לבין שיטת עבודה.</p>
+    <div class="table-wrap">
+    <table class="compare">
+      <thead><tr><th>מדד</th>{% for h in heads %}<th class="num">{{ h }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      {% for name, values in view.drivers %}
+        <tr><td>{{ name }}</td>{% for d in values %}<td class="num" {% if d and d.note %}title="{{ d.note }}"{% endif %}>{{ ("{:,.0f}".format(d.value) if d.value is not none else (d.note or "✓")) if d else "—" }}</td>{% endfor %}</tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% endif %}
     <p class="muted">"פער גדול": אצל עובד/ת אחד/ת המשימה לוקחת לפחות פי 1.5 זמן, ולפחות שעה בשבוע יותר. שם כדאי לבדוק מה עושים אחרת.</p>
     {% if view.unmapped %}
     <div class="notice warn">

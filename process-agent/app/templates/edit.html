@@ -31,6 +31,14 @@
     <label>צעדים (שורה לכל צעד)<textarea name="tasks-{{ i }}-steps" rows="4">{{ t.steps|join('\n') if t else '' }}</textarea></label>
     <label>נקודות כאב (שורה לכל אחת)<textarea name="tasks-{{ i }}-pain_points" rows="4">{{ t.pain_points|join('\n') if t else '' }}</textarea></label>
   </div>
+  <div class="fields-2">
+    <label>אפשר לבצע מאתר אחר?
+      <select name="tasks-{{ i }}-location_fit">
+        {% for k in LOCATION_ORDER %}<option value="{{ k }}" {{ "selected" if (t.location_fit if t else "unknown") == k }}>{{ LOCATION[k] }}</option>{% endfor %}
+      </select></label>
+    <label>אתר (אם יש כמה; מופרדים בפסיק)<input name="tasks-{{ i }}-sites" value="{{ t.sites|join(', ') if t else '' }}" placeholder="למשל: ישראל, אירופה"></label>
+  </div>
+  <label>מה קושר את המשימה למקום (שורה לכל סיבה)<textarea name="tasks-{{ i }}-location_ties" rows="2">{{ t.location_ties|join('\n') if t else '' }}</textarea></label>
 </fieldset>
 {%- endmacro %}
 
@@ -130,6 +138,12 @@
         <label>מחליט/ה לבד (שורה לכל החלטה)<textarea name="org_decides" rows="3">{{ o.decides_alone|join('\n') }}</textarea></label>
         <label>צריך אישור – מה וממי (שורה לכל אחד)<textarea name="org_approval" rows="3">{{ o.needs_approval|join('\n') }}</textarea></label>
       </div>
+    </section>
+
+    <section class="card">
+      <h2>מה קובע את היקף העבודה</h2>
+      <p class="muted">שורה לכל מדד: שם, נקודתיים, מספר, ואחרי מקף הערה. למשל: לקוחות פעילים: 11 – לקוחות מרכזיים אורגל, תמר-טק</p>
+      <label>מדדי היקף<textarea name="workload_drivers" rows="3">{% for d in p.workload_drivers %}{{ driver_line(d) }}{{ '\n' if not loop.last }}{% endfor %}</textarea></label>
     </section>
 
     <section class="card">

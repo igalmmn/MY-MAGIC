@@ -800,3 +800,102 @@ def test_org_page(client):
     assert "קישורים שהוגדרו" in client.get("/org").text
     client.post("/org/aliases/delete", data={"alias": key})
     assert "קישורים שהוגדרו" not in client.get("/org").text
+
+
+# ---- workload drivers and location fit (lessons from an occupational analysis) ------------------------
+
+from app.editing import _driver, driver_line
+from app.schema import RoleProfile, Task
+
+
+def location_form(profile, **overrides):
+    """The edit form with the location fields and the workload drivers, as the current edit page posts it."""
+    form = employee_form(profile)
+    for i, t in enumerate(profile.tasks):
+        form.update({
+            f"tasks-{i}-location_fit": t.location_fit, f"tasks-{i}-sites": ", ".join(t.sites),
+            f"tasks-{i}-location_ties": "\n".join(t.location_ties),
+        })
+    form["workload_drivers"] = "\n".join(driver_line(d) for d in profile.workload_drivers)
+    form.update(overrides)
+    return form
+
+
+def test_profiles_saved_before_location_fields_load():
+    old = demo_profile().model_dump()
+    del old["workload_drivers"]
+    for t in old["tasks"]:
+        del t["sites"], t["location_fit"], t["location_ties"]
+    loaded = RoleProfile.model_validate(old)
+    assert loaded.workload_drivers == []
+    assert {t.location_fit for t in loaded.tasks} == {"unknown"} and not build_view(loaded).location_known
+    # Claude must always fill them in
+    assert "workload_drivers" in RoleProfile.model_json_schema()["required"]
+    assert {"sites", "location_fit", "location_ties"} <= set(Task.model_json_schema()["required"])
+
+
+def test_location_view():
+    v = build_view(demo_profile())
+    assert v.location_known
+    assert v.location_hours == {"remote_ok": 9.5, "partial": 5.0, "on_site": 0.0, "unknown": 0.0}
+    assert round(v.location_share("partial")) == 34
+    assert v.location_ties[0][1] == ["מעקב מול ספקים"]
+    p = demo_profile()
+    p.tasks[0].sites = ["ישראל", "אסיה"]  # a task that serves two sites counts half for each
+    assert dict(build_view(p).site_hours) == {"ישראל": 8.75, "אסיה": 3.75}
+
+
+def test_driver_lines_round_trip():
+    for line, expected in [
+        ("לקוחות פעילים: 11 – אורגל, תמר-טק", ("לקוחות פעילים", 11, "אורגל, תמר-טק")),
+        ("שורות הזמנה: 2,400", ("שורות הזמנה", 2400, "")),
+        ("לקוחות מרכזיים – נובה", ("לקוחות מרכזיים", None, "נובה")),
+    ]:
+        d = _driver(line)
+        assert (d.name, d.value, d.note) == expected
+        assert _driver(driver_line(d)) == d
+
+
+def test_edit_location_and_drivers():
+    p = demo_profile()
+    assert apply_form(p, location_form(p), manager=False) == p  # the fields round-trip unchanged
+    out = apply_form(p, location_form(p, **{
+        "tasks-0-location_fit": "on_site", "tasks-0-sites": "ישראל, אירופה",
+        "tasks-0-location_ties": "קליטת סחורה במחסן\nפגישות עם הלקוח",
+        "workload_drivers": "לקוחות: 21 – נובה\nשורות הזמנה: 520",
+    }), manager=False)
+    t = out.tasks[0]
+    assert (t.location_fit, t.sites, t.location_ties) == ("on_site", ["ישראל", "אירופה"], ["קליטת סחורה במחסן", "פגישות עם הלקוח"])
+    assert [(d.name, d.value) for d in out.workload_drivers] == [("לקוחות", 21), ("שורות הזמנה", 520)]
+    with pytest.raises(EditError):
+        apply_form(p, location_form(p, **{"tasks-0-location_fit": "abroad"}), manager=False)
+    # a form from before these fields (no location inputs) keeps what the profile had
+    assert apply_form(p, employee_form(p), manager=False).tasks[1].location_ties == p.tasks[1].location_ties
+
+
+def test_location_and_volume_in_pages(client):
+    s = survey.parse_form(survey_form(volume="11 לקוחות, 600 שורות"))
+    assert "היקף העבודה (לקוחות, ספקים, שורות הזמנה): 11 לקוחות, 600 שורות" in survey.to_text(s)
+
+    analyzed_interview(client)
+    report = client.get("/interviews/1/report").text
+    assert "מה קובע את היקף העבודה" in report and "שורות הזמנה פתוחות" in report
+    assert 'id="location"' in report and "ספקים מקומיים שעונים רק בטלפון ובעברית" in report
+    edit = client.get("/interviews/1/edit").text
+    assert 'name="tasks-0-location_fit"' in edit and 'name="workload_drivers"' in edit
+    org = client.get("/org").text
+    assert "מה אפשר לבצע מאתר אחר" in org and "אפשר מאתר אחר" in org
+
+
+def test_role_compare_shows_each_employees_volume():
+    from app.consolidate import compare
+    from app.llm import DemoLLM
+    from app.schema import WorkloadDriver
+
+    a, b = demo_profile(), demo_profile(1)
+    b.workload_drivers = [WorkloadDriver(name="שורות הזמנה פתוחות", value=2400, note="נובה")]
+    cons = DemoLLM().consolidate("מתאם/ת", "רכש", [("עובד/ת 1", a, False), ("עובד/ת 2", b, False)])
+    view = compare(cons, [a, b])
+    rows = {name: [d.value if d else None for d in values] for name, values in view.drivers}
+    assert rows["שורות הזמנה פתוחות"] == [450, 2400]
+    assert rows["לקוחות פעילים"] == [12, None]

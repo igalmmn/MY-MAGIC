@@ -8,7 +8,7 @@ without calling Claude. Roles are matched by title after normalizing the spellin
 import re
 from dataclasses import dataclass, field
 
-from .report import build_view
+from .report import ReportView, build_view
 from .schema import RoleProfile
 
 _GENDER = re.compile(r"/(?:ית|ת|ה|ים|ות)\b")
@@ -59,12 +59,16 @@ class Node:
         return next((s.role_id for s in self.sources if s.role_id), None)
 
     @property
+    def view(self) -> ReportView | None:
+        return build_view(self.profile) if self.profile else None
+
+    @property
     def hours(self) -> float:
-        return build_view(self.profile).total_hours if self.profile else 0.0
+        return self.view.total_hours if self.profile else 0.0
 
     @property
     def hours_saved(self) -> float:
-        return build_view(self.profile).hours_saved if self.profile else 0.0
+        return self.view.hours_saved if self.profile else 0.0
 
 
 @dataclass
@@ -101,6 +105,12 @@ class OrgView:
     @property
     def interviewed(self) -> list[Node]:
         return [n for n in self.nodes.values() if n.interviewed]
+
+    @property
+    def location_rows(self) -> list[tuple["Node", ReportView]]:
+        """Interviewed roles with a location assessment, the most movable hours first."""
+        rows = [(n, v) for n in self.interviewed if (v := n.view) and v.location_known]
+        return sorted(rows, key=lambda r: (-r[1].location_hours["remote_ok"], r[0].title))
 
     @property
     def interview_count(self) -> int:

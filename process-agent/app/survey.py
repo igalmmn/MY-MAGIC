@@ -54,6 +54,7 @@ class Survey(BaseModel):
     reports_roles: str = ""  # roles of the people who report to the employee
     tasks: list[SurveyTask]
     systems: list[SurveySystem]
+    volume: str = ""  # what sets the size of the work: customers, order lines, suppliers...
     time_waster: str = ""
     magic_wand: str = ""
 
@@ -142,6 +143,7 @@ def parse_form(form) -> Survey:
         reports_roles=_text(form, "reports_roles") if has_reports else "",
         tasks=tasks,
         systems=follow,
+        volume=_text(form, "volume"),
         time_waster=_text(form, "time_waster"),
         magic_wand=_text(form, "magic_wand"),
     )
@@ -162,6 +164,8 @@ def to_text(s: Survey) -> str:
         lines.append(f"- עובדים שמדווחים אליו/ה: {count}{('(' + s.reports_roles + ')') if s.reports_roles else ''}".rstrip())
     elif s.reports_to:
         lines.append("- אין עובדים שמדווחים אליו/ה")
+    if s.volume:
+        lines.append(f"- היקף העבודה (לקוחות, ספקים, שורות הזמנה): {s.volume}")
     lines.append("- משימות:")
     for t in sorted(s.tasks, key=lambda t: t.hours_per_week, reverse=True):
         freq = FREQ_HE[t.frequency] + (f" (כ-{t.times_per_month:g} בחודש)" if t.frequency == "ad_hoc" else "")

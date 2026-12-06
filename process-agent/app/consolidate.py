@@ -7,7 +7,7 @@ source profiles, through that mapping, so the comparison never rests on numbers 
 from dataclasses import dataclass
 
 from .report import ReportView, build_view
-from .schema import Consolidation, PracticeDifference, RoleProfile, Task
+from .schema import Consolidation, PracticeDifference, RoleProfile, Task, WorkloadDriver
 
 HIGH_VARIATION_RATIO = 1.5  # the slowest performer takes at least this many times the fastest one's hours...
 HIGH_VARIATION_HOURS = 1.0  # ...and at least this many hours a week more
@@ -40,6 +40,7 @@ class RoleView:
     unmapped: list[tuple[str, str]]  # (label, source task) that the mapping left out
     differences: list[PracticeDifference]
     report: ReportView
+    drivers: list[tuple[str, list[WorkloadDriver | None]]]  # (measure, each employee's figure), first-seen order
 
     @property
     def shared_tasks(self) -> int:
@@ -97,6 +98,12 @@ def compare(consolidation: Consolidation, sources: list[RoleProfile]) -> RoleVie
             flags = [lbl in users for lbl in labels]
         systems.append((s.name, flags))
 
+    drivers: dict[str, tuple[str, list[WorkloadDriver | None]]] = {}
+    for i, p in enumerate(sources):
+        for d in p.workload_drivers:
+            name, values = drivers.setdefault(_key(d.name), (d.name, [None] * len(sources)))
+            values[i] = values[i] or d
+
     profile = with_average_hours(consolidation.profile, rows)
     return RoleView(
         labels=labels,
@@ -106,6 +113,7 @@ def compare(consolidation: Consolidation, sources: list[RoleProfile]) -> RoleVie
         unmapped=unmapped,
         differences=consolidation.differences,
         report=build_view(profile),
+        drivers=list(drivers.values()),
     )
 
 
