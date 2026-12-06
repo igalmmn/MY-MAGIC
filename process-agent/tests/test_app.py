@@ -1054,3 +1054,19 @@ def test_baseline_flow(client):
     assert client.post("/baseline", files=bad).status_code == 400
     client.post("/baseline/imports/1/delete")
     assert "רון לוי" not in client.get("/baseline").text
+
+
+def test_env_file(tmp_path, monkeypatch):
+    import run
+
+    env = tmp_path / ".env"
+    env.write_text('﻿# comment\nANTHROPIC_API_KEY="sk-test"\nPA_DB=data/x.db\nPA_ADMIN_PASSWORD=\nPA_DEMO=0\n', encoding="utf-8")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("PA_DB", raising=False)
+    monkeypatch.setenv("PA_DEMO", "1")  # already set: the file does not override it
+    loaded = run.load_env(env)
+    import os
+    assert loaded == ["ANTHROPIC_API_KEY", "PA_DB"]
+    assert os.environ["ANTHROPIC_API_KEY"] == "sk-test" and os.environ["PA_DEMO"] == "1"
+    assert "PA_ADMIN_PASSWORD" not in loaded  # empty values are skipped
+    assert run.load_env(tmp_path / "missing") == []
