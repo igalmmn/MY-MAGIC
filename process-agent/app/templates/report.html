@@ -71,6 +71,7 @@
     </details>
   </section>
 
+  {% set edit_link = "/interviews/" ~ iv.id ~ "/edit" %}
   {% include "_profile_body.html" %}
 
   <section class="card">
@@ -136,6 +137,9 @@
     <details>
       <summary><h2 class="inline">השאלון המקדים</h2> <span class="muted">({{ answers.tasks|length }} משימות, {{ "%.1f"|format(answers.total_hours) }} ש'/שבוע לפי הדיווח)</span></summary>
       {% if answers.purpose %}<p><strong>מטרת התפקיד בעיני העובד/ת:</strong> {{ answers.purpose }}</p>{% endif %}
+      {% if answers.reports_to or answers.has_reports %}<p><strong>מיקום בארגון:</strong>
+        {% if answers.reports_to %}מדווח/ת ל{{ answers.reports_to }}. {% endif %}
+        {% if answers.has_reports %}מדווחים אליו/ה{% if answers.reports_count %} {{ "%g"|format(answers.reports_count) }}{% endif %} עובדים{% if answers.reports_roles %} ({{ answers.reports_roles }}){% endif %}.{% else %}אין כפופים.{% endif %}</p>{% endif %}
       <div class="table-wrap">
       <table>
         <thead><tr><th>משימה</th><th>תדירות</th><th class="num">דקות לפעם</th><th class="num">ש'/שבוע</th><th>מערכות</th><th class="num">תסכול</th><th>חוזרת על עצמה</th></tr></thead>

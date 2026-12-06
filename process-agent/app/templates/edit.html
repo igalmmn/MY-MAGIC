@@ -116,6 +116,22 @@
       <label>שורה לכל תחום<textarea name="responsibilities" rows="4">{{ p.responsibilities|join('\n') }}</textarea></label>
     </section>
 
+    {% set o = p.org %}
+    <section class="card">
+      <h2>מיקום בארגון</h2>
+      <p class="muted">תפקידים בלבד, בלי שמות.</p>
+      <div class="fields-2">
+        <label>מדווח/ת ל<input name="org_reports_to" value="{{ o.reports_to }}" placeholder="למשל: מנהל/ת רכש"></label>
+        <label>שעות ניהול בשבוע (אם יש כפופים)<input name="org_mgmt_hours" type="number" min="0" step="any" value="{{ '%g'|format(o.management_hours_per_week) if o.management_hours_per_week is not none else '' }}"></label>
+      </div>
+      <label>דיווח מקצועי או עקיף (שורה לכל תפקיד)<textarea name="org_dotted" rows="2">{{ o.dotted_line_to|join('\n') }}</textarea></label>
+      <label>מי מדווח לתפקיד – שורה לכל תפקיד, עם מספר (למשל: קניין – 2)<textarea name="org_reports" rows="2">{% for g in o.direct_reports %}{{ report_line(g) }}{{ '\n' if not loop.last }}{% endfor %}</textarea></label>
+      <div class="fields-2">
+        <label>מחליט/ה לבד (שורה לכל החלטה)<textarea name="org_decides" rows="3">{{ o.decides_alone|join('\n') }}</textarea></label>
+        <label>צריך אישור – מה וממי (שורה לכל אחד)<textarea name="org_approval" rows="3">{{ o.needs_approval|join('\n') }}</textarea></label>
+      </div>
+    </section>
+
     <section class="card">
       <h2>משימות</h2>
       <p class="muted">שעות בשבוע הן ממוצע. משימה חודשית של 4 שעות ≈ שעה בשבוע.</p>

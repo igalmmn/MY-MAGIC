@@ -130,7 +130,7 @@ def test_truncated_turn_raises():
 
 # ---- validation and editing -----------------------------------------------------------------
 
-from app.editing import EditError, apply_form, answers_from_form
+from app.editing import EditError, answers_from_form, apply_form, report_line
 
 
 def analyzed_interview(client) -> str:
@@ -159,6 +159,13 @@ def employee_form(profile, **overrides):
             f"systems-{i}-hours": "" if s.hours_per_week is None else str(s.hours_per_week),
             f"systems-{i}-manual_transfers": "\n".join(s.manual_transfers),
         })
+    o = profile.org
+    form.update({
+        "org_reports_to": o.reports_to, "org_dotted": "\n".join(o.dotted_line_to),
+        "org_reports": "\n".join(report_line(g) for g in o.direct_reports),
+        "org_mgmt_hours": "" if o.management_hours_per_week is None else str(o.management_hours_per_week),
+        "org_decides": "\n".join(o.decides_alone), "org_approval": "\n".join(o.needs_approval),
+    })
     form.update(overrides)
     return form
 
@@ -671,3 +678,41 @@ def test_employee_feedback(client):
     assert client.post(f"/api/i/{token}/feedback", json={"score": 4, "text": "קצת ארוך"}).status_code == 200
     assert "דירוג 4/5" in client.get("/").text
     assert 'id="feedback" class="feedback" hidden' in client.get(f"/i/{token}").text
+
+
+# ---- position in the organization -----------------------------------------------------------------
+
+def test_org_edit_parses_reporting_lines():
+    p = demo_profile()
+    form = employee_form(p, org_reports_to="מנהלת הרכש", org_reports="קניין – 2\n3 רכזות\nמתמחה", org_mgmt_hours="4")
+    org = apply_form(p, form, manager=False).org
+    assert org.reports_to == "מנהלת הרכש"
+    assert [(g.role, g.count) for g in org.direct_reports] == [("קניין", 2), ("רכזות", 3), ("מתמחה", None)]
+    assert org.team_size == 5 and org.management_hours_per_week == 4
+    assert org.dotted_line_to == p.org.dotted_line_to  # unchanged fields stay
+    no_reports = apply_form(p, employee_form(p, org_reports="", org_mgmt_hours="4"), manager=False).org
+    assert no_reports.direct_reports == [] and no_reports.management_hours_per_week is None
+
+
+def test_profile_saved_before_org_loads():
+    from app.schema import RoleProfile
+
+    old = demo_profile().model_dump()
+    del old["org"]
+    loaded = RoleProfile.model_validate(old)
+    assert loaded.org.is_empty
+    assert "org" in RoleProfile.model_json_schema()["required"]  # Claude must always fill it
+
+
+def test_org_in_survey_and_report(client):
+    s = survey.parse_form(survey_form(reports_to="מנהלת רכש", has_reports="yes", reports_count="2", reports_roles="קניינים"))
+    assert (s.reports_to, s.has_reports, s.reports_count, s.reports_roles) == ("מנהלת רכש", True, 2, "קניינים")
+    text = survey.to_text(s)
+    assert "מדווח/ת ל: מנהלת רכש" in text and "עובדים שמדווחים אליו/ה: 2 (קניינים)" in text
+    assert not survey.parse_form(survey_form(has_reports="no", reports_count="2")).reports_count
+
+    analyzed_interview(client)
+    page = client.get("/interviews/1/report").text
+    assert 'id="org"' in page and "מנהל/ת רכש ולוגיסטיקה" in page and "צריך אישור" in page
+    assert "אין עובדים שמדווחים לתפקיד" in page
+    assert 'name="org_reports_to"' in client.get("/interviews/1/edit").text

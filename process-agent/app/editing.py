@@ -5,9 +5,21 @@ Rows carry the index of the item they came from (`tasks-3-orig`), so fields the 
 removed in the form are dropped.
 """
 
+import re
 from typing import Any, Mapping, get_args
 
-from .schema import Action, Frequency, Level, Opportunity, RoleProfile, SystemType, SystemUsage, Task
+from .schema import (
+    Action,
+    Frequency,
+    Level,
+    Opportunity,
+    OrgPosition,
+    ReportGroup,
+    RoleProfile,
+    SystemType,
+    SystemUsage,
+    Task,
+)
 
 FREQUENCIES = get_args(Frequency)
 SYSTEM_TYPES = get_args(SystemType)
@@ -125,9 +137,41 @@ def _opportunity(form: Mapping[str, str], n: int, base: Opportunity | None) -> O
     return Opportunity.model_validate(data)
 
 
+_COUNT_AFTER = re.compile(r"^(.*?)\s*(?:[–\-:×xX*]\s*)?(\d+)$")
+_COUNT_BEFORE = re.compile(r"^(\d+)\s+(.+)$")
+
+
+def report_line(group: ReportGroup) -> str:
+    return f"{group.role} – {group.count}" if group.count else group.role
+
+
+def _report_group(line: str) -> ReportGroup:
+    """'קניין – 2', 'קניין ×2', '2 קניינים' or just 'רכזת'."""
+    if m := _COUNT_BEFORE.match(line):
+        return ReportGroup(role=m.group(2).strip(), count=int(m.group(1)))
+    if (m := _COUNT_AFTER.match(line)) and m.group(1).strip():
+        return ReportGroup(role=m.group(1).strip(" –-:"), count=int(m.group(2)))
+    return ReportGroup(role=line, count=None)
+
+
+def _org(form: Mapping[str, str], base: OrgPosition) -> OrgPosition:
+    reports = [_report_group(line) for line in _lines(form.get("org_reports", ""))]
+    hours = _number(form.get("org_mgmt_hours", ""), "שעות ניהול בשבוע", required=False)
+    return OrgPosition(
+        reports_to=form.get("org_reports_to", "").strip(),
+        dotted_line_to=_lines(form.get("org_dotted", "")),
+        direct_reports=reports,
+        management_hours_per_week=hours if reports else None,
+        decides_alone=_lines(form.get("org_decides", "")),
+        needs_approval=_lines(form.get("org_approval", "")),
+    )
+
+
 def apply_form(profile: RoleProfile, form: Mapping[str, str], manager: bool) -> RoleProfile:
     data = profile.model_dump()
     data["responsibilities"] = _lines(form.get("responsibilities", ""))
+    if "org_reports_to" in form:  # forms from before the org section leave it as it was
+        data["org"] = _org(form, profile.org).model_dump()
     data["tasks"] = [
         t for n in _rows(form, "tasks") if (t := _task(form, n, _orig(form, "tasks", n, profile.tasks)))
     ]

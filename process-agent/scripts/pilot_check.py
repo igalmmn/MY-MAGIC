@@ -38,12 +38,15 @@ PERSONA = """את דנה, מתאמת הזמנות במחלקת רכש ולוגי
 - בדיקת זמינות מלאי (MB52) לפני שמאשרים ללקוח תאריך. זה קורה הרבה, אבל את לא חושבת על זה כמשימה נפרדת, אז אל תזכירי
   את זה אלא אם שואלים ישירות על בדיקת מלאי.
 - כל יום חמישי מכינה דוח שבועי למנהל: מריצה דוח ב-SAP (ZREP_WEEKLY), מעתיקה לאקסל, מסדרת ושולחת במייל. כשעתיים.
+- מבנה: את מדווחת למנהלת הרכש והלוגיסטיקה. אין לך עובדים כפופים. בנושא תאריכי אספקה ללקוחות את מתאמת גם מול מנהל שירות הלקוחות.
+- סמכויות: תאריך אספקה בטווח של שבוע את משנה לבד. שינוי מחיר בהזמנה צריך אישור של מנהלת הרכש, ולפעמים זה מחכה יום שלם.
 - מה מתסכל: ההעתקה הכפולה SAP–אקסל, ולקוחות ששולחים שינויים בוואטסאפ במקום במייל.
 איך לענות: כמו עובדת אמיתית בצ'אט – בעברית, קצר (1–3 משפטים), בגובה העיניים, לפעמים לא מדויק בזמנים ("בערך", "תלוי ביום").
 ענייני רק על מה שנשאל. אל תמציאי מערכות או משימות מעבר לכתוב כאן."""
 
 SURVEY = [
     ("purpose", "שההזמנות של הלקוחות יסופקו בזמן"),
+    ("reports_to", "מנהלת רכש ולוגיסטיקה"), ("has_reports", "no"),
     ("tasks-0-name", "עדכון הזמנות לקוח ב-SAP"), ("tasks-0-frequency", "daily"), ("tasks-0-minutes", "90"),
     ("tasks-0-systems", "ERP"), ("tasks-0-systems", "Excel"), ("tasks-0-frustration", "4"), ("tasks-0-repetitive", "yes"),
     ("tasks-1-name", "מעקב מול ספקים"), ("tasks-1-frequency", "daily"), ("tasks-1-minutes", "60"),
@@ -138,6 +141,11 @@ def main() -> int:
     check(app.post(f"/interviews/{iv.id}/analyze", follow_redirects=False), "ניתוח")
     profile = store.latest_profile(iv.id)
     print(profile.summary, "\n")
+    org = profile.org
+    team = ", ".join(f"{g.role} ({g.count or '?'})" for g in org.direct_reports) or "אין"
+    print(f"מדווח/ת ל: {org.reports_to or '—'} · כפופים: {team}")
+    for x in org.needs_approval:
+        print(f"  צריך אישור: {x}")
     for t in sorted(profile.tasks, key=lambda t: t.hours_per_week, reverse=True):
         print(f"- {t.name}: {t.hours_per_week:.1f} שעות בשבוע")
     print()
@@ -162,6 +170,8 @@ def main() -> int:
     checks = [
         ("המראיין סיים את הראיון בעצמו", finished),
         ("האפיון כולל לפחות 3 משימות", len(profile.tasks) >= 3),
+        ("מיקום בארגון: יש מנהל/ת ישיר/ה ואין כפופים", bool(profile.org.reports_to) and not profile.org.direct_reports),
+        ("אישור שינוי מחיר זוהה כדבר שצריך אישור", any("מחיר" in x for x in profile.org.needs_approval)),
         ("בדיקת המלאי (MB52), שלא הוזכרה, זוהתה בלוג",
          any(o[1] == "MB52" for o in view.other) or any("מלאי" in i for i in view.insights)
          or any("מלאי" in t.task for t in view.tasks)),

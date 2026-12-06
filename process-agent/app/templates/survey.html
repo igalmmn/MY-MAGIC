@@ -19,6 +19,18 @@
       <label class="block">במשפט אחד: בשביל מה קיים התפקיד שלך?
         <input name="purpose" maxlength="300" placeholder="למשל: שההזמנות של הלקוחות יסופקו בזמן">
       </label>
+      <label class="block">למי את/ה מדווח/ת? (התפקיד, לא השם)
+        <input name="reports_to" maxlength="200" placeholder="למשל: מנהלת הרכש">
+      </label>
+      <p class="q">יש עובדים שמדווחים אליך?</p>
+      <div class="chips">
+        <label class="chip-check"><input type="radio" name="has_reports" value="no" checked> לא</label>
+        <label class="chip-check"><input type="radio" name="has_reports" value="yes"> כן</label>
+      </div>
+      <div class="fields-2 follow" id="reports" hidden>
+        <label>כמה?<input name="reports_count" type="number" min="1" max="10000" step="1"></label>
+        <label>באילו תפקידים?<input name="reports_roles" maxlength="300" placeholder="למשל: 2 קניינים, רכזת"></label>
+      </div>
 
       <h2>משימות שחוזרות על עצמן</h2>
       <p class="muted">כל דבר שאת/ה עושה באופן קבוע, גם אם רק פעם בחודש או ברבעון. לפעמים זה עוזר לחשוב על שבוע רגיל מההתחלה.</p>
@@ -149,6 +161,7 @@
   }
   // The follow-up question appears only after a "yes".
   form.addEventListener("change", e => {
+    if (e.target.name === "has_reports") document.getElementById("reports").hidden = e.target.value !== "yes";
     const m = e.target.name.match(/^sys-(\d+)-copy$/);
     if (m) e.target.closest("fieldset").querySelector(".follow").hidden = e.target.value !== "yes";
   });

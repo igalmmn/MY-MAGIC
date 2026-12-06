@@ -48,6 +48,10 @@ class SurveySystem(BaseModel):
 
 class Survey(BaseModel):
     purpose: str = ""
+    reports_to: str = ""  # the direct manager's role
+    has_reports: bool = False
+    reports_count: float | None = None
+    reports_roles: str = ""  # roles of the people who report to the employee
     tasks: list[SurveyTask]
     systems: list[SurveySystem]
     time_waster: str = ""
@@ -129,8 +133,13 @@ def parse_form(form) -> Survey:
                 channel_detail=_text(form, f"{key}-channel"),
             )
         )
+    has_reports = _text(form, "has_reports") == "yes"
     return Survey(
         purpose=_text(form, "purpose"),
+        reports_to=_text(form, "reports_to"),
+        has_reports=has_reports,
+        reports_count=_number(form, "reports_count", "כמה עובדים מדווחים אליך", False) if has_reports else None,
+        reports_roles=_text(form, "reports_roles") if has_reports else "",
         tasks=tasks,
         systems=follow,
         time_waster=_text(form, "time_waster"),
@@ -146,6 +155,13 @@ def to_text(s: Survey) -> str:
     lines = ["תשובות השאלון המקדים (דיווח עצמי של העובד/ת, לפני הראיון):"]
     if s.purpose:
         lines.append(f"- מטרת התפקיד בעיניו/ה: {s.purpose}")
+    if s.reports_to:
+        lines.append(f"- מדווח/ת ל: {s.reports_to}")
+    if s.has_reports:
+        count = f"{s.reports_count:g} " if s.reports_count else ""
+        lines.append(f"- עובדים שמדווחים אליו/ה: {count}{('(' + s.reports_roles + ')') if s.reports_roles else ''}".rstrip())
+    elif s.reports_to:
+        lines.append("- אין עובדים שמדווחים אליו/ה")
     lines.append("- משימות:")
     for t in sorted(s.tasks, key=lambda t: t.hours_per_week, reverse=True):
         freq = FREQ_HE[t.frequency] + (f" (כ-{t.times_per_month:g} בחודש)" if t.frequency == "ad_hoc" else "")

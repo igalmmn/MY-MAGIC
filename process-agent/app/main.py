@@ -58,6 +58,7 @@ def create_app(
         STATUS=report.STATUS,
         AUTHOR=report.AUTHOR,
         REPETITIVE_LABEL=survey.REPETITIVE,
+        report_line=editing.report_line,
         demo=settings.demo,
     )
     basic = HTTPBasic(auto_error=False)

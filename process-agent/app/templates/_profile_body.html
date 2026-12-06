@@ -17,6 +17,42 @@
   <ul>{% for r in p.responsibilities %}<li>{{ r }}</li>{% endfor %}</ul>
 </section>
 
+{% set o = p.org %}
+<section class="card" id="org">
+  <h2>מיקום בארגון</h2>
+  {% if o.is_empty %}
+    <p class="muted">אין באפיון מידע על מיקום התפקיד בארגון.{% if edit_link %} אפשר להוסיף אותו ב<a href="{{ edit_link }}">עריכת האפיון</a>.{% endif %}</p>
+  {% else %}
+  <div class="org-chart" aria-label="מבנה דיווח">
+    <div class="org-grid">
+      <div class="org-box mid {{ 'unknown' if not o.reports_to }}">{{ o.reports_to or "מנהל/ת ישיר/ה: לא ידוע" }}</div>
+      <div class="org-line mid"></div>
+      <div class="org-box self mid">{{ p.role_title }}</div>
+      {% if o.dotted_line_to %}
+      <div class="org-side">{% for d in o.dotted_line_to %}<div class="org-box dotted" title="דיווח מקצועי או עקיף">{{ d }}</div>{% endfor %}</div>
+      {% endif %}
+    </div>
+    {% if o.direct_reports %}
+    <div class="org-line"></div>
+    <div class="org-row">
+      {% for g in o.direct_reports %}<div class="org-box">{{ g.role }}{% if g.count %} <span class="org-count">×{{ g.count }}</span>{% endif %}</div>{% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  <p class="muted org-note">
+    {% if o.direct_reports %}{{ o.team_size or "יש" }} עובדים מדווחים ישירות לתפקיד{% if o.management_hours_per_week %}, וכ-{{ "%g"|format(o.management_hours_per_week) }} שעות בשבוע הולכות על ניהול שלהם{% endif %}.
+    {% else %}אין עובדים שמדווחים לתפקיד.{% endif %}
+    {% if o.dotted_line_to %} מסגרת מקווקוות: דיווח מקצועי או עקיף.{% endif %}
+  </p>
+  {% if o.decides_alone or o.needs_approval %}
+  <div class="org-authority">
+    <div><h3>מחליט/ה לבד</h3><ul>{% for x in o.decides_alone %}<li>{{ x }}</li>{% else %}<li class="muted">לא צוין</li>{% endfor %}</ul></div>
+    <div><h3>צריך אישור</h3><ul>{% for x in o.needs_approval %}<li>{{ x }}</li>{% else %}<li class="muted">לא צוין</li>{% endfor %}</ul></div>
+  </div>
+  {% endif %}
+  {% endif %}
+</section>
+
 <section class="card">
   <h2>לאן הולך הזמן</h2>
   <p class="muted">המשימות ממוינות לפי שעות בשבוע. לחיצה על משימה פותחת את הפירוט.</p>

@@ -2,7 +2,7 @@
 
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 Frequency = Literal["daily", "weekly", "monthly", "quarterly", "yearly", "ad_hoc"]
 Confidence = Literal["high", "medium", "low"]
@@ -55,6 +55,42 @@ class Stakeholder(BaseModel):
     interaction: str = Field(description="What is exchanged with them and how")
 
 
+class ReportGroup(BaseModel):
+    role: str = Field(description="Role of the people who report to this role, not their names")
+    count: Optional[int] = Field(description="How many people in this role report directly, if known")
+
+
+class OrgPosition(BaseModel):
+    """Where the role sits: who it reports to, who reports to it, and what it may decide."""
+
+    reports_to: str = Field(description="Role of the direct manager (not a name); empty if not known")
+    dotted_line_to: List[str] = Field(
+        description="Functional or indirect reporting (e.g. to the quality manager in a matrix); roles only"
+    )
+    direct_reports: List[ReportGroup] = Field(
+        description="Who reports directly to this role; empty for a role with no reports"
+    )
+    management_hours_per_week: Optional[float] = Field(
+        description="Hours a week spent managing people (assigning, guiding, approving their work), if the role has reports"
+    )
+    decides_alone: List[str] = Field(description="Decisions and approvals the role makes on its own")
+    needs_approval: List[str] = Field(description="What the role must get approved, and by whom (role)")
+
+    @property
+    def team_size(self) -> int:
+        return sum(g.count or 0 for g in self.direct_reports)
+
+    @property
+    def is_empty(self) -> bool:
+        return not (self.reports_to or self.dotted_line_to or self.direct_reports or self.decides_alone or self.needs_approval)
+
+
+EMPTY_ORG = {
+    "reports_to": "", "dotted_line_to": [], "direct_reports": [], "management_hours_per_week": None,
+    "decides_alone": [], "needs_approval": [],
+}
+
+
 class Opportunity(BaseModel):
     task_name: str
     action: Action
@@ -71,6 +107,9 @@ class RoleProfile(BaseModel):
     summary: str = Field(description="Executive summary of the role and the main findings, 3-5 sentences")
     purpose: str = Field(description="Why the role exists, in one or two sentences")
     responsibilities: List[str]
+    org: OrgPosition = Field(
+        description="Position in the organization: reporting lines up and down, and decision authority"
+    )
     tasks: List[Task]
     systems: List[SystemUsage]
     stakeholders: List[Stakeholder]
@@ -82,6 +121,14 @@ class RoleProfile(BaseModel):
     open_questions: List[str] = Field(
         description="Gaps, contradictions or estimates that need validation with the employee or manager"
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _older_profiles(cls, data):
+        """Profiles saved before the org section existed load with an empty one."""
+        if isinstance(data, dict) and "org" not in data:
+            data = {**data, "org": dict(EMPTY_ORG)}
+        return data
 
 
 # ---- consolidation: several interviews of the same role -> one profile ---------------------------
