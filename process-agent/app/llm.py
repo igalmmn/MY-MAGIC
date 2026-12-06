@@ -291,7 +291,8 @@ class DemoLLM:
     def match_baseline(self, baseline_text: str, profile: RoleProfile) -> BaselineMatch:
         # Scripted stand-in: a task of the sheet matches the profile's tasks that share a word with it.
         names = re.findall(r'<task name="([^"]*)">', baseline_text)
-        words = lambda text: {w for w in re.split(r"[\s\-–/\\,]+", text) if len(w) > 2}
+        common = {"מול", "של", "עם", "את", "לפי", "עבור", "בין"}
+        words = lambda text: {w for w in re.split(r"[\s\-–/\\,]+", text) if len(w) > 2 and w not in common}
         return BaselineMatch(
             matches=[
                 BaselineTaskMatch(baseline_task=n, profile_tasks=[t.name for t in profile.tasks if words(n) & words(t.name)])
